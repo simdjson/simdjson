@@ -1788,6 +1788,7 @@ Annotations on data members:
 | `[[= simdjson::default_value]]` | `default` | a missing key is not an error |
 | `[[= simdjson::default_from<factory>]]` | `default = "path"` | a missing key sets the member to `factory()` |
 | `[[= simdjson::with<Adapter>]]` | `with` | custom (de)serialization of the member |
+| `[[= simdjson::with<simdjson::adjacently_tagged<Tag, Content>>]]` | `tag = "...", content = "..."` | a `std::variant` as `{Tag: name, Content: value}` (see [Variants](#variants)) |
 | `[[= simdjson::flatten]]` | `flatten` | inline the members of a nested structure |
 
 Annotations on structures:
@@ -1989,6 +1990,74 @@ structure read directly from a document (`doc.get<UserId>()`), a `deserialize`
 function taking an `ondemand::value &` fails with `SCALAR_DOCUMENT_AS_VALUE` when the
 document is a scalar (a lone string, number, Boolean or null); declare its parameter
 as `auto &` to also receive the document itself.
+
+##### Variants
+
+The adapter `simdjson::adjacently_tagged<Tag, Content>` (de)serializes a
+`std::variant` member as an object with two keys: `Tag` holds the name of the
+alternative that the variant contains, and `Content` holds its value. The keys
+default to `"type"` and `"value"`. The name of the adapter comes from serde, which
+calls this layout "adjacently tagged" (`#[serde(tag = "...", content = "...")]`)
+because the tag sits next to the content instead of inside it.
+
+```cpp
+struct Circle {
+  double radius;
+};
+
+struct Rectangle {
+  int width;
+  int height;
+};
+
+struct Drawing {
+  [[= simdjson::with<simdjson::adjacently_tagged<>>]] std::variant<Circle, Rectangle> shape;
+};
+// Drawing{Circle{1.5}}: {"shape":{"type":"Circle","value":{"radius":1.5}}}
+// Drawing{Rectangle{2, 3}}: {"shape":{"type":"Rectangle","value":{"width":2,"height":3}}}
+```
+
+To use other keys, pass them to the adapter: with
+`simdjson::adjacently_tagged<"kind", "data">`, the first example above becomes
+`{"shape":{"kind":"Circle","data":{"radius":1.5}}}`.
+
+The name of an alternative is the identifier of its type, without its namespace.
+When deserializing, two alternatives with the same name could not be told apart, so
+this is a compile-time error. It happens with two types that have the same
+identifier in different namespaces: give one of them another name with a `rename`
+annotation on the type.
+
+```cpp
+namespace plane {
+struct Point {
+  int x;
+  int y;
+};
+} // namespace plane
+
+namespace space {
+struct [[= simdjson::rename<"Point3D">]] Point {
+  int x;
+  int y;
+  int z;
+};
+} // namespace space
+
+struct Marker {
+  [[= simdjson::with<simdjson::adjacently_tagged<>>]] std::variant<plane::Point, space::Point> position;
+};
+// Marker{plane::Point{1, 2}}: {"position":{"type":"Point","value":{"x":1,"y":2}}}
+// Marker{space::Point{1, 2, 3}}: {"position":{"type":"Point3D","value":{"x":1,"y":2,"z":3}}}
+```
+
+An alternative without an identifier (`int`, `std::string`, ...) is also a
+compile-time error: wrap it in a structure. When deserializing, the two keys may
+come in any order and other keys are ignored. An unknown name is an `INCORRECT_TYPE`
+error, a missing key is a `NO_SUCH_FIELD` error, and a failure leaves the variant
+unchanged. A variant that is valueless by exception is serialized as `null`.
+The `deserialize` function of the adapter is not `noexcept`, since the
+deserialization of an alternative may throw, so `extract_into` cannot read a member
+that uses it.
 
 ### The simdjson::from shortcut (experimental, C++20)
 
