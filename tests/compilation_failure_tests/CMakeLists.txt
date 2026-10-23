@@ -147,4 +147,10 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure|flatten_requires_a_member_deserialized_member_by_member")
+  # simdjson::adjacently_tagged requires the alternatives of a variant to have
+  # distinct names.
+  add_dual_compile_test(adjacently_tagged_duplicate_names)
+  set_property(TEST adjacently_tagged_duplicate_names_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST adjacently_tagged_duplicate_names_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "adjacently_tagged requires the alternatives of the variant to have distinct names|adjacently_tagged_requires_the_alternatives_of_the_variant_to_have_distinct_names")
 endif()
