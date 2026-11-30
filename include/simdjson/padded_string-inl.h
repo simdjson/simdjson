@@ -351,6 +351,9 @@ inline padded_string padded_string_builder::build() const noexcept {
 }
 
 inline padded_string padded_string_builder::convert() noexcept {
+  if (data != nullptr) {
+    std::memset(data + size, 0, SIMDJSON_PADDING);
+  }
   padded_string result{};
   result.data_ptr = data;
   result.viable_size = size;
