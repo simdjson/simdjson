@@ -312,6 +312,15 @@ private:
   inline error_code run_stage1(ondemand::parser &p, size_t batch_start) noexcept;
 
   // Fields
+  #ifdef SIMDJSON_THREADS_ENABLED
+  /**
+   * The thread used to run stage 1 against the next batch in the background.
+   * It must stay the first field: the defaulted move assignment assigns fields in declaration
+   * order, and replacing the worker stops and joins the thread, which reads buf, len, batch_size
+   * and the other fields below. They must not be overwritten while the thread is running.
+   */
+  std::unique_ptr<stage1_worker> worker{};
+  #endif
   ondemand::parser *parser;
   const uint8_t *buf;
   size_t len;
@@ -343,8 +352,6 @@ private:
 
   /** The error returned from the stage 1 thread. */
   error_code stage1_thread_error{UNINITIALIZED};
-  /** The thread used to run stage 1 against the next batch in the background. */
-  std::unique_ptr<stage1_worker> worker{};
   /**
    * The parser used to run stage 1 in the background. Will be swapped
    * with the regular parser when finished.

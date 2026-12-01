@@ -3316,6 +3316,30 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // Move-assigning over a stream whose stage 1 thread is still running must
+    // first stop that thread: it reads buf, len and batch_size (issue #3159).
+    bool move_assign_over_running_stage1() {
+        TEST_START();
+        std::string json;
+        for (int i = 0; i < 300; i++) {
+            json += "{\"id\":" + std::to_string(i) + ",\"pad\":\"xxxxxxxxxxxxxxxx\"}\n";
+        }
+        auto input = padded_string(json);
+        ondemand::parser parser;
+        for (int round = 0; round < 500; round++) {
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(input, 256).get(stream));
+            auto it = stream.begin(); // the worker starts on the second batch
+            ondemand::document_reference doc;
+            int64_t id;
+            ASSERT_SUCCESS((*it).get(doc));
+            ASSERT_SUCCESS(doc["id"].get_int64().get(id));
+            ASSERT_EQUAL(id, 0);
+            stream = ondemand::document_stream();
+        }
+        TEST_SUCCEED();
+    }
+
     // With threads, every other batch is parsed by the stream's own parser,
     // which is then swapped with the caller's: it must use the caller's
     // settings, and the caller's parser must keep them after the stream.
@@ -3382,6 +3406,7 @@ bool run() {
         return
             shrinking_batch_size_reuses_buffers() &&
             iterate_many_threaded_parser_settings() &&
+            move_assign_over_running_stage1() &&
             stream_stops_after_fatal_error() &&
 #if SIMDJSON_STATIC_REFLECTION
             reflection_stream_tests() &&
