@@ -7,20 +7,35 @@ Human contributors start with [CONTRIBUTING.md](CONTRIBUTING.md) and
 
 ## What this library is
 
-simdjson parses JSON with SIMD instructions. The sources you edit are under
-`include/` and `src/`. The files `singleheader/simdjson.h` and
-`singleheader/simdjson.cpp` are generated at release time.
+simdjson parses and writes JSON, using SIMD instructions where they help. The
+sources you edit are under `include/` and `src/`. The files
+`singleheader/simdjson.h` and `singleheader/simdjson.cpp` are generated at
+release time.
 
 The public library is C++11 (`cxx_std_11`). In-tree tests and tools build as
 C++17. Anything that needs a newer standard, including static reflection, is
 compiled only when that standard is available.
 
-Two front ends share stage 1:
+Two parsing front ends share stage 1:
 
 - DOM (`simdjson::dom`) materializes a tape. Stage 2 parses numbers, strings, and atoms.
 - On-Demand (`simdjson::ondemand`) walks the document without building a tree.
 
-Stage 1 finds structural indexes and validates UTF-8.
+Stage 1 finds structural indexes and validates UTF-8. On top of the parsers
+sit JSON Pointer and JSONPath queries, `simdjson::minify`, and
+deserialization into user types (`get<T>()`, `simdjson::from()`, and static
+reflection when available).
+
+The library also writes JSON:
+
+- The builder (`simdjson::builder`, `include/simdjson/generic/builder/`):
+  `string_builder` appends numbers and escaped strings to a buffer, and
+  `to_json()` serializes user types, automatically with static reflection.
+  `to_fractured_json_string()` pretty-prints. See
+  [doc/builder.md](doc/builder.md).
+- DOM serialization (`simdjson::to_string`, `include/simdjson/dom/serialization.h`)
+  and On-Demand `simdjson::to_json_string`, which returns the raw JSON of a
+  value.
 
 ## Build and test
 
@@ -38,6 +53,26 @@ examples, and benchmarks. One test:
 ```bash
 ctest --test-dir build -R ondemand_number_tests --output-on-failure
 ```
+
+Development checks catch API misuse that a Release build lets through, such
+as reading an On-Demand string twice or accessing a value out of order.
+With `SIMDJSON_DEVELOPMENT_CHECKS` on, the library returns
+`OUT_OF_ORDER_ITERATION` or another error code, and `SIMDJSON_ASSUME`
+becomes `assert`. Run the tests this way before you open a pull request, and
+after any change to On-Demand, error handling, or the tests:
+
+```bash
+cmake -B build-debug -D CMAKE_BUILD_TYPE=Debug -D SIMDJSON_DEVELOPMENT_CHECKS=ON -D SIMDJSON_DEVELOPER_MODE=ON
+cmake --build build-debug
+ctest --test-dir build-debug --output-on-failure
+```
+
+Use a Debug build. A Release build defines `NDEBUG`, which removes `assert`,
+so `SIMDJSON_DEVELOPMENT_CHECKS=ON` there only keeps the checks that return
+an error code. Some tests are compiled only under
+`#ifdef SIMDJSON_DEVELOPMENT_CHECKS`. If a test passes in Release and fails
+here, the test or the code under test misuses the API. Fix the misuse. Do not
+weaken the check.
 
 Sanitizers, when the compiler supports them:
 
