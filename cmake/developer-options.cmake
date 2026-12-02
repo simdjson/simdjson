@@ -172,6 +172,9 @@ else()
       -Werror -Wall -Wextra -Weffc++ -Wsign-compare -Wshadow -Wwrite-strings
       -Wpointer-arith -Winit-self -Wconversion -Wno-sign-conversion
   )
+  if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+    target_compile_options(simdjson-internal-flags INTERFACE -Wno-error=free-nonheap-object)
+  endif()
   if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20)
     target_compile_options(simdjson-internal-flags INTERFACE -Wctad-maybe-unsupported)
   endif()
