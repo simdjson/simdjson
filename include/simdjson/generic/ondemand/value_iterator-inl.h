@@ -570,15 +570,24 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::parse
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<std::string_view> value_iterator::get_string(bool allow_replacement) noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   return get_raw_json_string().unescape(json_iter(), allow_replacement);
 }
 template <typename string_type>
 simdjson_warn_unused simdjson_inline error_code value_iterator::get_string(string_type& receiver, bool allow_replacement) noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   raw_json_string raw;
   SIMDJSON_TRY( get_raw_json_string().get(raw) );
   return _json_iter->unescape(raw, receiver, allow_replacement);
 }
 simdjson_warn_unused simdjson_inline simdjson_result<std::string_view> value_iterator::get_wobbly_string() noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   return get_raw_json_string().unescape_wobbly(json_iter());
 }
 simdjson_warn_unused simdjson_inline simdjson_result<raw_json_string> value_iterator::get_raw_json_string() noexcept {
@@ -732,15 +741,24 @@ simdjson_inline simdjson_result<number> value_iterator::get_root_number(bool che
   return num;
 }
 simdjson_warn_unused simdjson_inline simdjson_result<std::string_view> value_iterator::get_root_string(bool check_trailing, bool allow_replacement) noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   return get_root_raw_json_string(check_trailing).unescape(json_iter(), allow_replacement);
 }
 template <typename string_type>
 simdjson_warn_unused simdjson_inline error_code value_iterator::get_root_string(string_type& receiver, bool check_trailing, bool allow_replacement) noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   raw_json_string raw;
   SIMDJSON_TRY( get_root_raw_json_string(check_trailing).get(raw) );
   return _json_iter->unescape(raw, receiver, allow_replacement);
 }
 simdjson_warn_unused simdjson_inline simdjson_result<std::string_view> value_iterator::get_root_wobbly_string(bool check_trailing) noexcept {
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  if (!is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+#endif
   return get_root_raw_json_string(check_trailing).unescape_wobbly(json_iter());
 }
 simdjson_warn_unused simdjson_inline simdjson_result<raw_json_string> value_iterator::get_root_raw_json_string(bool check_trailing) noexcept {
