@@ -187,11 +187,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Decode adjacent simple escapes without returning to the
-        // quote-and-backslash scanner after each one: in a string where most
-        // characters are escaped (\" or \\ or \n), each pass through the
-        // scanner would wait for the load, the comparisons and the masks.
-        // A backslash is inside the string, so the byte after it is too.
+        // Decode adjacent simple escapes without going back to the scanner.
         while (src[0] == '\\' && src[1] != 'u') {
           escape_result = escape_map[src[1]];
           if (escape_result == 0u) {
@@ -317,11 +313,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Decode adjacent simple escapes without returning to the
-        // quote-and-backslash scanner after each one: in a string where most
-        // characters are escaped (\" or \\ or \n), each pass through the
-        // scanner would wait for the load, the comparisons and the masks.
-        // A backslash is inside the string, so the byte after it is too.
+        // Decode adjacent simple escapes without going back to the scanner.
         while (src[0] == '\\' && src[1] != 'u') {
           escape_result = escape_map[src[1]];
           if (escape_result == 0u) {
