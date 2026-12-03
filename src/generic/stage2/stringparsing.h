@@ -187,6 +187,15 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
+        // Decode adjacent simple escapes without going back to the scanner.
+        while (src[0] == '\\' && src[1] != 'u') {
+          escape_result = escape_map[src[1]];
+          if (escape_result == 0u) {
+            return nullptr; /* bogus escape value is an error */
+          }
+          *dst++ = escape_result;
+          src += 2;
+        }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
@@ -304,6 +313,15 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
+        // Decode adjacent simple escapes without going back to the scanner.
+        while (src[0] == '\\' && src[1] != 'u') {
+          escape_result = escape_map[src[1]];
+          if (escape_result == 0u) {
+            return nullptr; /* bogus escape value is an error */
+          }
+          *dst++ = escape_result;
+          src += 2;
+        }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
