@@ -172,10 +172,9 @@ namespace scalar_tests {
 
   bool string_value() {
     TEST_START();
-    // We can't retrieve a small string twice because it will blow out the string buffer
+    // A string is unescaped into the string buffer: it can be retrieved only once.
     if (!test_scalar_value(R"("hi")"_padded, std::string_view("hi"), false)) { return false; }
-    // ... unless the document is big enough to have a big string buffer :)
-    if (!test_scalar_value(R"("hi"        )"_padded, std::string_view("hi"))) { return false; }
+    if (!test_scalar_value(R"("hi"        )"_padded, std::string_view("hi"), false)) { return false; }
     TEST_SUCCEED();
   }
 

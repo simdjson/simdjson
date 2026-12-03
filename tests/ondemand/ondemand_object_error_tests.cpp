@@ -329,6 +329,37 @@ namespace object_error_tests {
     TEST_SUCCEED();
   }
 
+  bool string_value_consumed_twice_error() {
+    TEST_START();
+    padded_string json = "{\"long\": \"" + std::string(5000, 'z') + "\"}";
+    SUBTEST("value", test_ondemand_doc(json, [&](auto doc) {
+      ondemand::value value;
+      ASSERT_SUCCESS( doc["long"].get(value) );
+      std::string_view first;
+      ASSERT_SUCCESS( value.get_string().get(first) );
+      ASSERT_EQUAL( first.size(), 5000 );
+      std::string_view second;
+      ASSERT_ERROR( value.get_string().get(second), OUT_OF_ORDER_ITERATION );
+      ASSERT_ERROR( value.get_wobbly_string().get(second), OUT_OF_ORDER_ITERATION );
+      std::string copy;
+      ASSERT_ERROR( value.get_string(copy), OUT_OF_ORDER_ITERATION );
+      return true;
+    }));
+    padded_string root_json = "\"" + std::string(5000, 'z') + "\"";
+    SUBTEST("document", test_ondemand_doc(root_json, [&](auto doc_result) {
+      ondemand::document doc;
+      ASSERT_SUCCESS( std::move(doc_result).get(doc) );
+      std::string_view first;
+      ASSERT_SUCCESS( doc.get_string().get(first) );
+      ASSERT_EQUAL( first.size(), 5000 );
+      std::string_view second;
+      ASSERT_ERROR( doc.get_string().get(second), OUT_OF_ORDER_ITERATION );
+      ASSERT_ERROR( doc.get_wobbly_string().get(second), OUT_OF_ORDER_ITERATION );
+      return true;
+    }));
+    TEST_SUCCEED();
+  }
+
   bool out_of_order_object_iteration_error() {
     TEST_START();
     auto json = R"([ { "x": 1, "y": 2 } ])"_padded;
@@ -850,6 +881,7 @@ namespace object_error_tests {
            out_of_order_object_find_field_unordered_sibling_error() &&
            reentrant_object_access_during_iteration_error() &&
            iterator_from_temporary_object() &&
+           string_value_consumed_twice_error() &&
 #endif
            true;
   }
