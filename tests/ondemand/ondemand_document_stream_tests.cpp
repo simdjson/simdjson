@@ -3319,6 +3319,33 @@ namespace document_stream_tests {
     // With threads, every other batch is parsed by the stream's own parser,
     // which is then swapped with the caller's: it must use the caller's
     // settings, and the caller's parser must keep them after the stream.
+    // Issue #3159: moving to or from a stream whose stage 1 thread is busy.
+    bool move_started_stream() {
+        TEST_START();
+        std::string json;
+        for (int i = 0; i < 300; i++) {
+            json.append("{\"id\":").append(std::to_string(i)).append(",\"pad\":\"xxxxxxxxxxxxxxxx\"}\n");
+        }
+        auto input = padded_string(json);
+        ondemand::parser parser;
+        for (int round = 0; round < 500; round++) {
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(input, 256).get(stream));
+            auto it = stream.begin();
+            ondemand::document_reference doc;
+            int64_t id;
+            ASSERT_SUCCESS((*it).get(doc));
+            ASSERT_SUCCESS(doc["id"].get_int64().get(id));
+            ASSERT_EQUAL(id, 0);
+            if (round % 2 == 0) {
+                stream = ondemand::document_stream();
+            } else {
+                ondemand::document_stream moved(std::move(stream));
+            }
+        }
+        TEST_SUCCEED();
+    }
+
     bool iterate_many_threaded_parser_settings() {
         TEST_START();
         // Each document is nested deeper than DEFAULT_MAX_DEPTH and fills a batch.
@@ -3382,6 +3409,7 @@ bool run() {
         return
             shrinking_batch_size_reuses_buffers() &&
             iterate_many_threaded_parser_settings() &&
+            move_started_stream() &&
             stream_stops_after_fatal_error() &&
 #if SIMDJSON_STATIC_REFLECTION
             reflection_stream_tests() &&
