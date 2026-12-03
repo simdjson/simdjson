@@ -4,7 +4,6 @@
 #define SIMDJSON_SRC_GENERIC_STAGE1_UTF8_LOOKUP4_ALGORITHM_H
 #include <generic/stage1/base.h>
 #include <generic/dom_parser_implementation.h>
-#include <type_traits>
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 namespace simdjson {
@@ -171,28 +170,28 @@ using namespace simd;
       this->error |= this->prev_incomplete;
     }
 
-    // Compile-time dispatch also avoids instantiating unused chunks in C++11.
-    template<typename T>
-    simdjson_inline void check_utf8_chunks(const T& input, std::integral_constant<int, 0>) {
-      this->check_utf8_bytes(input.template get<0>(), this->prev_input_block);
+    template<int N> struct chunk_index {};
+
+    simdjson_inline void check_utf8_chunks(const simd8x64<uint8_t>& input, chunk_index<0>) {
+      this->check_utf8_bytes(input.get<0>(), this->prev_input_block);
     }
 
-    template<typename T, int CHUNK>
-    simdjson_inline void check_utf8_chunks(const T& input, std::integral_constant<int, CHUNK>) {
-      this->check_utf8_chunks(input, std::integral_constant<int, CHUNK - 1>());
-      this->check_utf8_bytes(input.template get<CHUNK>(), input.template get<CHUNK - 1>());
+    template<int CHUNK>
+    simdjson_inline void check_utf8_chunks(const simd8x64<uint8_t>& input, chunk_index<CHUNK>) {
+      this->check_utf8_chunks(input, chunk_index<CHUNK - 1>());
+      this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
         this->error |= this->prev_incomplete;
       } else {
-        // Keep the chunk checks unrolled for compilers that do not optimize a loop.
+        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
         static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
                 ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
                 || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
                 "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, std::integral_constant<int, simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
         this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
         this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
       }
