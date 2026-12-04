@@ -1976,6 +1976,33 @@ namespace document_stream_tests {
     TEST_SUCCEED();
   }
 
+  // Issue #3159: moving to or from a stream whose stage 1 thread is busy.
+  bool move_started_stream() {
+    TEST_START();
+    std::string json;
+    for (int i = 0; i < 300; i++) {
+      json.append("{\"id\":").append(std::to_string(i)).append(",\"pad\":\"xxxxxxxxxxxxxxxx\"}\n");
+    }
+    auto input = simdjson::padded_string(json);
+    simdjson::dom::parser parser;
+    for (int round = 0; round < 500; round++) {
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(input, 256).get(stream));
+      auto it = stream.begin();
+      simdjson::dom::element doc;
+      ASSERT_SUCCESS((*it).get(doc));
+      int64_t id;
+      ASSERT_SUCCESS(doc["id"].get_int64().get(id));
+      ASSERT_EQUAL(id, 0);
+      if (round % 2 == 0) {
+        stream = simdjson::dom::document_stream();
+      } else {
+        simdjson::dom::document_stream moved(std::move(stream));
+      }
+    }
+    TEST_SUCCEED();
+  }
+
   // With threads, every other batch is parsed by the stream's own parser, which
   // is then swapped with the caller's: it must use the caller's settings, and
   // the caller's parser must keep them after the stream.
@@ -2653,6 +2680,7 @@ namespace document_stream_tests {
            scalar_at_window_boundary() &&
            parse_many_number_as_string() &&
            parse_many_threaded_parser_settings() &&
+           move_started_stream() &&
            parse_many_insufficient_padding() &&
            root_numbers_in_stream() &&
            truncated_bytes_documented_cases() &&
