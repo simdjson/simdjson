@@ -3,7 +3,7 @@
 #include "simdjson/icelake/intrinsics.h"
 
 #if !SIMDJSON_CAN_ALWAYS_RUN_ICELAKE
-SIMDJSON_TARGET_REGION("avx512f,avx512dq,avx512cd,avx512bw,avx512vbmi,avx512vbmi2,avx512vl,avx2,bmi,pclmul,lzcnt,popcnt")
+SIMDJSON_TARGET_REGION("avx512f,avx512dq,avx512cd,avx512bw,avx512vbmi,avx512vbmi2,avx512vl,avx2,bmi,bmi2,lzcnt,popcnt")
 #endif
 
 #include "simdjson/icelake/bitmanipulation.h"

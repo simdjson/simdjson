@@ -262,6 +262,39 @@ static bool test_simd8_bits_elementwise() {
   }
   TEST_SUCCEED();
 }
+
+// Bit i of the prefix XOR is the XOR of bits 0 to i of the mask.
+static uint64_t prefix_xor_reference(const uint64_t bitmask) {
+  uint64_t result = 0;
+  bool inside = false;
+  for (int i = 0; i < 64; i++) {
+    inside ^= ((bitmask >> i) & 1) != 0;
+    if (inside) { result |= uint64_t(1) << i; }
+  }
+  return result;
+}
+
+// The kernels compute the prefix XOR differently (carry-less multiplication, pdep, shifts). This
+// tests the version of the builtin kernel.
+static bool test_prefix_xor() {
+  TEST_START();
+  ASSERT_EQUAL(simdjson::builtin::prefix_xor(0), uint64_t(0));
+  ASSERT_EQUAL(simdjson::builtin::prefix_xor(~uint64_t(0)), uint64_t(0x5555555555555555));
+  for (int i = 0; i < 64; i++) {
+    const uint64_t bit = uint64_t(1) << i;
+    ASSERT_EQUAL(simdjson::builtin::prefix_xor(bit), prefix_xor_reference(bit));
+    for (int j = i + 1; j < 64; j++) {
+      const uint64_t pair = bit | (uint64_t(1) << j);
+      ASSERT_EQUAL(simdjson::builtin::prefix_xor(pair), prefix_xor_reference(pair));
+    }
+  }
+  uint64_t state = 0x9E3779B97F4A7C15;
+  for (int k = 0; k < 10000; k++) {
+    state = state * 6364136223846793005 + 1442695040888963407;
+    ASSERT_EQUAL(simdjson::builtin::prefix_xor(state), prefix_xor_reference(state));
+  }
+  TEST_SUCCEED();
+}
 #endif // TEST_SIMD8
 
 int main() {
@@ -270,7 +303,7 @@ int main() {
             << " SIMD layer" << std::endl;
   if (!test_simd8_bool_any() || !test_simd8_uint8_order() || !test_simd8_int8_order() ||
       !test_simd8_bit_andnot() || !test_simd8_is_ascii() || !test_simd8_bits_anywhere() ||
-      !test_simd8_bits_elementwise()) {
+      !test_simd8_bits_elementwise() || !test_prefix_xor()) {
     return EXIT_FAILURE;
   }
 #else
