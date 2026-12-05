@@ -1,4 +1,4 @@
-/* auto-generated on 2026-12-03 08:22:10 -0500. version 5.4.0 Do not edit! */
+/* auto-generated on 2026-12-05 13:44:21 -0500. version 5.4.1 Do not edit! */
 /* including simdjson.cpp:  */
 /* begin file simdjson.cpp */
 #define SIMDJSON_SRC_SIMDJSON_CPP
@@ -20011,7 +20011,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -27654,7 +27657,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -35237,7 +35243,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -43104,7 +43113,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -51572,7 +51584,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -59055,7 +59070,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -66434,7 +66452,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -74285,7 +74306,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
@@ -79967,7 +79991,10 @@ simdjson_inline uint32_t filter_comma_delimited(
   parser.n_structural_indexes = write_idx;
   parser.structural_indexes[write_idx] = sentinel;
 
-  if (parser.n_structural_indexes == 0) { return 0; }
+  if (parser.n_structural_indexes == 0) {
+    next_batch_start = sentinel;
+    return 0;
+  }
 
   if (is_final) {
     // Final batch: use standard boundary detection on filtered indexes
