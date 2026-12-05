@@ -196,6 +196,18 @@ using namespace simd;
         this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
       }
     }
+
+    // Check two consecutive blocks
+    simdjson_inline void check_next_input(const simd8x64<uint8_t>& input_1, const simd8x64<uint8_t>& input_2) {
+      // & on purpose. always one test and one branch for both blocks.
+      if(simdjson_likely(is_ascii(input_1) & is_ascii(input_2))) {
+        this->error |= this->prev_incomplete;
+      } else {
+        this->check_next_input(input_1);
+        this->check_next_input(input_2);
+      }
+    }
+
     // do not forget to call check_eof!
     simdjson_warn_unused simdjson_inline error_code errors() {
       return this->error.any_bits_set_anywhere() ? error_code::UTF8_ERROR : error_code::SUCCESS;

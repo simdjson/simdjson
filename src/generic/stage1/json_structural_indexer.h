@@ -249,10 +249,16 @@ simdjson_inline error_code json_structural_indexer::index_small(const uint8_t *b
   simd::simd8x64<uint8_t> in_1(block);
   json_block block_1 = indexer.scanner.next(in_1);
   SIMDJSON_IF_CONSTEXPR (BLOCKS == 1) {
+#if SIMDJSON_UTF8VALIDATION
+    indexer.checker.check_next_input(in_1);
+#endif
     indexer.next(in_1, block_1, 0);
   } else {
     simd::simd8x64<uint8_t> in_2(block + 64);
     json_block block_2 = indexer.scanner.next(in_2);
+#if SIMDJSON_UTF8VALIDATION
+    indexer.checker.check_next_input(in_1, in_2);
+#endif
     indexer.next(in_1, block_1, 0);
     indexer.next(in_2, block_2, 64);
   }
@@ -280,6 +286,9 @@ simdjson_inline void json_structural_indexer::step<128>(const uint8_t *block, bu
   simd::simd8x64<uint8_t> in_2(block+64);
   json_block block_1 = scanner.next(in_1);
   json_block block_2 = scanner.next(in_2);
+#if SIMDJSON_UTF8VALIDATION
+  checker.check_next_input(in_1, in_2);
+#endif
   this->next(in_1, block_1, reader.block_index());
   this->next(in_2, block_2, reader.block_index()+64);
   reader.advance();
@@ -289,15 +298,15 @@ template<>
 simdjson_inline void json_structural_indexer::step<64>(const uint8_t *block, buf_block_reader<64> &reader) noexcept {
   simd::simd8x64<uint8_t> in_1(block);
   json_block block_1 = scanner.next(in_1);
+#if SIMDJSON_UTF8VALIDATION
+  checker.check_next_input(in_1);
+#endif
   this->next(in_1, block_1, reader.block_index());
   reader.advance();
 }
 
 simdjson_inline void json_structural_indexer::next(const simd::simd8x64<uint8_t>& in, const json_block& block, size_t idx) {
   uint64_t unescaped = in.lteq(0x1F);
-#if SIMDJSON_UTF8VALIDATION
-  checker.check_next_input(in);
-#endif
   indexer.write(uint32_t(idx-64), prev_structurals); // Output *last* iteration's structurals to the parser
   prev_structurals = block.structural_start();
   unescaped_chars_error |= block.non_quote_inside_string(unescaped);
