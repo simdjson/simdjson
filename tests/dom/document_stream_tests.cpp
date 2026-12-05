@@ -253,6 +253,40 @@ namespace document_stream_tests {
     }
     return true;
   }
+  bool commas_only_batch_before_string_cut_by_comma_delimited_batch() {
+    std::cout << "Running " << __func__ << std::endl;
+    std::string json = ",";
+    json.append(29, ' ').append("\" [1, 2, 3], aaaaa, \" , 42");
+    const simdjson::padded_string input(json);
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(input, 32, simdjson::stream_format::comma_delimited).get(stream));
+      size_t count = 0;
+      for (auto i = stream.begin(); i != stream.end(); ++i) {
+        ASSERT_TRUE(count < 2);
+        simdjson::dom::element value;
+        ASSERT_SUCCESS((*i).get(value));
+        if (count == 0) {
+          std::string_view str;
+          ASSERT_SUCCESS(value.get(str));
+          ASSERT_EQUAL(str, " [1, 2, 3], aaaaa, ");
+        } else {
+          int64_t number;
+          ASSERT_SUCCESS(value.get(number));
+          ASSERT_EQUAL(number, 42);
+        }
+        count++;
+      }
+      ASSERT_EQUAL(count, 2);
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
   bool test_leading_spaces() {
     std::cout << "Running " << __func__ << std::endl;
     const simdjson::padded_string input = R"(                               [1,23] [1,23] [1,23]  [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] [1,23] )"_padded;;
@@ -2640,6 +2674,7 @@ namespace document_stream_tests {
            whitespace_only_middle_batch() &&
            white_space_before_string_cut_by_batch() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
+           commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&
            test_crazy_leading_spaces() &&
            simple_example() &&

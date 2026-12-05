@@ -1228,6 +1228,38 @@ namespace document_stream_tests {
         }
         TEST_SUCCEED();
     }
+    bool commas_only_batch_before_string_cut_by_comma_delimited_batch() {
+        TEST_START();
+        std::string json = ",";
+        json.append(29, ' ').append("\" [1, 2, 3], aaaaa, \" , 42");
+        const padded_string input(json);
+        const implementation *active = get_active_implementation();
+        for (const implementation *impl : get_available_implementations()) {
+            if (!impl->supported_by_runtime_system()) { continue; }
+            get_active_implementation() = impl;
+            std::cout << "    " << impl->name() << std::endl;
+            ondemand::parser parser;
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(input, 32, stream_format::comma_delimited).get(stream));
+            size_t count{0};
+            for (auto i = stream.begin(); i != stream.end(); ++i) {
+                ASSERT_TRUE(count < 2);
+                if (count == 0) {
+                    std::string_view str;
+                    ASSERT_SUCCESS((*i).get_string().get(str));
+                    ASSERT_EQUAL(str, " [1, 2, 3], aaaaa, ");
+                } else {
+                    int64_t number;
+                    ASSERT_SUCCESS((*i).get_int64().get(number));
+                    ASSERT_EQUAL(number, 42);
+                }
+                count++;
+            }
+            ASSERT_EQUAL(count, 2);
+        }
+        get_active_implementation() = active;
+        TEST_SUCCEED();
+    }
     bool test_leading_spaces() {
         TEST_START();
         auto input = R"(                               [1,1] [1,2] [1,3]  [1,4] [1,5] [1,6] [1,7] [1,8] [1,9] [1,10] [1,11] [1,12] [1,13] [1,14] [1,15] )"_padded;;
@@ -3466,6 +3498,7 @@ bool run() {
             whitespace_only_middle_batch() &&
             white_space_before_string_cut_by_batch() &&
             white_space_before_document_cut_by_comma_delimited_batch() &&
+            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
             test_leading_spaces() &&
             test_crazy_leading_spaces() &&
             adversarial_single_document() &&
