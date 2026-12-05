@@ -16,7 +16,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -40,7 +40,7 @@ public:
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
