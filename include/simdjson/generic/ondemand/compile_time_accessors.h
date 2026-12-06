@@ -215,11 +215,7 @@ private:
       constexpr std::string_view field_name = std::get<0>(field_info);
       constexpr std::size_t next_pos = std::get<1>(field_info);
 
-      auto obj_result = current.get_object();
-      if (obj_result.error()) return obj_result.error();
-
-      auto obj = obj_result.value_unsafe();
-      auto next_value = obj.find_field_unordered(field_name);
+      auto next_value = current.get_object().find_field_unordered(field_name);
 
       return access_impl<next_pos>(next_value);
 
@@ -231,22 +227,14 @@ private:
       if constexpr (is_field) {
         constexpr std::string_view field_name = std::get<1>(bracket_info);
 
-        auto obj_result = current.get_object();
-        if (obj_result.error()) return obj_result.error();
-
-        auto obj = obj_result.value_unsafe();
-        auto next_value = obj.find_field_unordered(field_name);
+        auto next_value = current.get_object().find_field_unordered(field_name);
 
         return access_impl<next_pos>(next_value);
 
       } else {
         constexpr std::size_t index = std::get<3>(bracket_info);
 
-        auto arr_result = current.get_array();
-        if (arr_result.error()) return arr_result.error();
-
-        auto arr = arr_result.value_unsafe();
-        auto next_value = arr.at(index);
+        auto next_value = current.get_array().at(index);
 
         return access_impl<next_pos>(next_value);
       }
@@ -581,12 +569,10 @@ struct pointer_accessor {
 
       if constexpr (parser::is_numeric(token)) {
         constexpr std::size_t index = parser::parse_index(token);
-        auto arr = current.get_array().value_unsafe();
-        auto next_value = arr.at(index);
+        auto next_value = current.get_array().at(index);
         return access_impl<TokenIndex + 1>(next_value);
       } else {
-        auto obj = current.get_object().value_unsafe();
-        auto next_value = obj.find_field_unordered(token);
+        auto next_value = current.get_object().find_field_unordered(token);
         return access_impl<TokenIndex + 1>(next_value);
       }
     }
