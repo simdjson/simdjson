@@ -130,6 +130,12 @@ struct padded_input {
      * original string's data.
      */
      inline explicit padded_input(const std::string &s);
+    /**
+     * A padded_input may point into the string, so the string must outlive it:
+     * a temporary std::string is rejected.
+     */
+     padded_input(std::string &&s) = delete;
+     padded_input(const std::string &&s) = delete;
 
     /**
      * Check if the padded_input is a view.
