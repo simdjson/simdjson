@@ -674,6 +674,34 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // end_batch_before_invalid_tail() drops a tail that On-Demand could walk past and
+    // leaves it to the next batch. The last batch has no next batch: the tail is
+    // truncated, so the stream ends there and truncated_bytes() reports it.
+    bool truncated_tail_of_last_batch() {
+        TEST_START();
+        struct case_t { std::string json; size_t docs; size_t truncated; };
+        const std::vector<case_t> cases = {
+            {R"({"a":1} {"b":2},)", 1, 8},
+            {R"({"a":1} {"b":2}:)", 1, 8},
+            {"[1] [2],", 1, 4},
+            {"[1] [2] [3],", 2, 4},
+        };
+        for (const auto &c : cases) {
+            padded_string json(c.json);
+            ondemand::parser parser;
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(json).get(stream));
+            size_t counter{0};
+            for (auto i = stream.begin(); i != stream.end(); ++i) {
+                ASSERT_SUCCESS((*i).error());
+                counter++;
+            }
+            ASSERT_EQUAL(counter, c.docs);
+            ASSERT_EQUAL(stream.truncated_bytes(), c.truncated);
+        }
+        TEST_SUCCEED();
+    }
+
     // truncated_bytes() must also be right for the formats whose stage-1 filter
     // compacts the structural index in place (json_sequence and comma_delimited).
     bool truncated_bytes_filtered_formats() {
@@ -3485,6 +3513,7 @@ bool run() {
             source_of_unclosed_last_document() &&
             truncated() &&
             truncated_complete_docs() &&
+            truncated_tail_of_last_batch() &&
             truncated_empty_stream_reused_parser() &&
             truncated_unclosed_string() &&
             unfinished_document_at_batch_end() &&

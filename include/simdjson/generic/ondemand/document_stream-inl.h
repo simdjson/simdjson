@@ -479,12 +479,14 @@ inline bool stream_documents_are_well_formed(const uint8_t *batch, const uint32_
 
 // If the byte past the batch could continue its last document, end the batch
 // before an invalid tail, so that On-Demand cannot read past it. Once per batch.
-simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_parser_implementation &impl, const uint8_t *batch) noexcept {
+simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_parser_implementation &impl, const uint8_t *batch, bool last_batch) noexcept {
   const uint32_t n = impl.n_structural_indexes;
   if (n == 0) { return SUCCESS; }
   const uint32_t *const first = impl.structural_indexes.get();
   const uint32_t *const end = first + n;
-  const uint8_t next = batch[*end];
+  // Where the batch ends. The assignments below can overwrite this index.
+  const uint32_t end_index = *end;
+  const uint8_t next = batch[end_index];
   const uint8_t last = batch[*(end - 1)];
   if (!(next == ',' || next == ':' || next == ']' || next == '}' ||
         last == ',' || last == ':' || last == '[' || last == '{')) {
@@ -503,6 +505,11 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
   if (start == first) { return TAPE_ERROR; }
   impl.n_structural_indexes = uint32_t(start - first);
   impl.structural_indexes[impl.n_structural_indexes + 1] = *start; // for truncated_bytes()
+  // The next batch starts at the tail, which leaves the index past the last token where
+  // the stream needs it. The last batch has no next batch: keep the end of the batch
+  // there, as stage 1 leaves it, so that the stream ends instead of parsing the tail
+  // again, and truncated_bytes() reports it instead of zero.
+  if (last_batch) { impl.structural_indexes[impl.n_structural_indexes] = end_index; }
   return SUCCESS;
 }
 
@@ -528,7 +535,7 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start], true);
   } else {
     // Partial batch
     switch (format) {
@@ -546,7 +553,7 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start], false);
   }
 }
 
