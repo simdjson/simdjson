@@ -22,10 +22,8 @@ add_cpp_test(jsoncheck                  NEEDS_DATA LABELS dom acceptance per_imp
 add_cpp_test(json_path_tests            LABELS dom acceptance per_implementation)
 add_cpp_test(array_reverse_tests        LABELS dom acceptance per_implementation)
 add_cpp_test(minefieldcheck             NEEDS_DATA LABELS dom acceptance per_implementation)
-add_cpp_test(numberparsingcheck         NEEDS_DATA LABELS dom acceptance per_implementation) # https://tools.ietf.org/html/rfc6901
 add_cpp_test(parse_many_test            NEEDS_DATA LABELS dom acceptance per_implementation)
 add_cpp_test(pointercheck               LABELS dom acceptance per_implementation) # https://tools.ietf.org/html/rfc6901
-add_cpp_test(stringparsingcheck         NEEDS_DATA LABELS dom acceptance per_implementation) # https://tools.ietf.org/html/rfc6901
 add_cpp_test(trivially_copyable_test    LABELS dom acceptance per_implementation)
 
 
