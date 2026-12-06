@@ -34,7 +34,9 @@ inline auto_parser<parser_type>::auto_parser(std::remove_pointer_t<parser_type> 
 
 template <typename parser_type>
 inline auto_parser<parser_type>::auto_parser(padded_string_view const str) noexcept requires(std::is_pointer_v<parser_type>)
-  : auto_parser{ondemand::parser::get_parser(), str} {}
+  : m_parser{nullptr}, m_doc{}, m_error{SUCCESS},
+    m_direct_buf{reinterpret_cast<const uint8_t *>(str.data())}, m_direct_len{str.size()},
+    m_direct_cap{str.capacity()}, m_doc_ready{false} {}
 
 template <typename parser_type>
 inline auto_parser<parser_type>::auto_parser(parser_type parser, ondemand::document &&doc) noexcept requires(std::is_pointer_v<parser_type>)
@@ -42,8 +44,13 @@ inline auto_parser<parser_type>::auto_parser(parser_type parser, ondemand::docum
 
 
 template <typename parser_type>
-inline std::remove_pointer_t<parser_type> &auto_parser<parser_type>::parser() noexcept {
+simdjson_inline std::remove_pointer_t<parser_type> &auto_parser<parser_type>::parser() noexcept {
   if constexpr (std::is_pointer_v<parser_type>) {
+    if constexpr (std::is_same_v<parser_type, ondemand::parser *>) {
+      if (m_parser == nullptr) {
+        m_parser = &ondemand::parser::get_parser();
+      }
+    }
     return *m_parser;
   } else {
     return m_parser;
@@ -73,9 +80,11 @@ inline simdjson_result<T> auto_parser<parser_type>::result() & noexcept(is_nothr
         return direct_error;
       }
     }
-  } else if constexpr (simdjson::internal::direct::appendable_container_of<T, double>) {
+  } else if constexpr (std::is_same_v<T, double> ||
+                       simdjson::internal::direct::appendable_container_of<T, double>) {
     // The number parser reads ahead, so this needs the padding On Demand needs.
-    if (m_direct_buf != nullptr && m_direct_cap >= m_direct_len + SIMDJSON_PADDING) {
+    if (m_direct_buf != nullptr && m_direct_cap >= m_direct_len &&
+        m_direct_cap - m_direct_len >= SIMDJSON_PADDING) {
       T direct_value{};
       error_code direct_error = simdjson::internal::direct::parse_padded_document(
           m_direct_buf, m_direct_len, direct_value);
@@ -92,11 +101,7 @@ inline simdjson_result<T> auto_parser<parser_type>::result() & noexcept(is_nothr
       return UNINITIALIZED;
     }
     padded_string_view view(reinterpret_cast<const char *>(m_direct_buf), m_direct_len, m_direct_cap);
-    if constexpr (std::is_pointer_v<parser_type>) {
-      m_error = m_parser->iterate(view).get(m_doc);
-    } else {
-      m_error = m_parser.iterate(view).get(m_doc);
-    }
+    m_error = parser().iterate(view).get(m_doc);
     m_doc_ready = true;
     if (m_error != SUCCESS) {
       return m_error;

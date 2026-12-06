@@ -933,13 +933,201 @@ bool test_to_vs_from_equivalence() {
 }
 
 #endif // SIMDJSON_EXCEPTIONS
+
+#if SIMDJSON_SUPPORTS_CONCEPTS
+bool direct_double_matches(const simdjson::padded_string_view view) {
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  double expected = 0.0;
+  auto expected_error = parser.iterate(view).get(doc);
+  if (!expected_error) {
+    expected_error = doc.get_double().get(expected);
+  }
+
+  double got = 0.0;
+  auto got_error = simdjson::from(view).get(got);
+  if (got_error != expected_error) {
+    std::cerr << "scalar double error mismatch on [" << std::string(view.data(), view.size())
+              << "]: " << got_error << " vs " << expected_error << std::endl;
+    return false;
+  }
+  if (!expected_error && std::memcmp(&got, &expected, sizeof(double)) != 0) {
+    std::cerr << "scalar double bit mismatch on [" << std::string(view.data(), view.size())
+              << "]: " << got << " vs " << expected << std::endl;
+    return false;
+  }
+  return true;
+}
+
+bool test_direct_from_double_and_lazy_parser() {
+  TEST_START();
+  // Scalar double direct-parse must match On Demand bit-for-bit (including -0.0)
+  // and return identical error codes on malformed or non-number inputs.
+  std::vector<std::string> cases = {
+      "0", "-0", "0.0", "-0.0", "1", "-1", "1.5", "  \t\n -3.141592653589793 \r\n ",
+      "1e2", "1E2", "1e+2", "1e-2", "1.25e-3",
+      "9007199254740993", "-9223372036854775809",
+      "1.7976931348623157e308", "1.7976931348623159e308",
+      "4.9e-324", "2.2250738585072014e-308", "1e-400",
+      // Exact 32-byte boundary (direct path) and 33-byte (fallback to On Demand).
+      "0.000000000000000000000000001234",
+      "0.0000000000000000000000000001234",
+      "1234567.123456781234567812345678",
+      "1234567890123456789012345678901.",
+      "123456789012345678901234567890e+",
+      "12345678901234567890123456789012",
+      "  12345678901234567890123456789012  ",
+      "0.000000000000000000000000000001234567890123456789",
+      "123456789012345678901234567890",
+      "1e00000000000000000000001", "0.1e-99999999999999999999",
+      // Invalid and non-number inputs.
+      "", "   \t\n ", "1e309", "-1e309", "01", "1.", ".5", "-", "1e", "1e+", "+1",
+      "0x10", "--1", "NaN", "Infinity", "-Infinity", "1.5.5", "1.5 2.5", "1.5,2.5",
+      "1.5\x80", "1.5 \x80 ", "\x80", "\v1.5", "\xEF\xBB\xBF" "1.5", "\xEF\xBB\xBF",
+      "true", "false", "null", "\"1.5\"", "[1.5]", "{}"};
+  cases.emplace_back("1.5\0", 4);
+  uint32_t seed = 2026;
+  auto next = [&seed](uint32_t n) { seed = seed * 1103515245u + 12345u; return (seed >> 8) % n; };
+  for (int r = 0; r < 2000; r++) {
+    std::string s;
+    if (next(3) == 0) { s.push_back('-'); }
+    size_t int_digits = next(5) == 0 ? 1 + next(25) : 1 + next(4);
+    if (next(6) == 0) {
+      s.push_back('0');
+    } else {
+      s.push_back(char('1' + next(9)));
+      for (size_t i = 1; i < int_digits; i++) { s.push_back(char('0' + next(10))); }
+    }
+    if (next(4) != 0) {
+      s.push_back('.');
+      size_t zeros = next(4) == 0 ? next(12) : 0;
+      s.append(zeros, '0');
+      size_t frac = 1 + next(next(4) == 0 ? 30 : 18);
+      for (size_t i = 0; i < frac; i++) { s.push_back(char('0' + next(10))); }
+    }
+    if (next(3) == 0) {
+      s.push_back(next(2) ? 'e' : 'E');
+      if (next(2)) { s.push_back(next(2) ? '-' : '+'); }
+      size_t exp_digits = 1 + next(3);
+      for (size_t i = 0; i < exp_digits; i++) { s.push_back(char('0' + next(10))); }
+    }
+    cases.push_back(s);
+  }
+  for (const std::string &json : cases) {
+    simdjson::padded_string padded(json);
+    ASSERT_TRUE(direct_double_matches(padded));
+  }
+
+  // Too little padding: direct path is skipped and On Demand reports the error.
+  {
+    std::string tight = "1.5";
+    ASSERT_TRUE(direct_double_matches(
+        simdjson::padded_string_view(tight.data(), tight.size(), tight.size())));
+  }
+
+  // Direct assertions on parse_padded_document(..., double &) so tests fail if
+  // the scalar double direct path is bypassed or returns UNINITIALIZED unexpectedly.
+  for (const char *ok : {"0", "-0.0", "3.141592653589793",
+                         "  -1.25e-3  ",
+                         "1234567.123456781234567812345678",
+                         "12345678901234567890123456789012"}) {
+    simdjson::padded_string padded(ok, std::strlen(ok));
+    double direct_val = 0.0;
+    ASSERT_SUCCESS(simdjson::internal::direct::parse_padded_document(
+        reinterpret_cast<const uint8_t *>(padded.data()), padded.size(), direct_val));
+  }
+  for (const char *empty : {"", "   \t\n "}) {
+    simdjson::padded_string padded(empty, std::strlen(empty));
+    double direct_val = 0.0;
+    ASSERT_ERROR(simdjson::internal::direct::parse_padded_document(
+        reinterpret_cast<const uint8_t *>(padded.data()), padded.size(), direct_val),
+        simdjson::EMPTY);
+  }
+  for (const char *fallback : {"0.0000000000000000000000000001234", "1e309",
+                               "1.5 2.5", "01", "NaN", "1.5\x80", "\xEF\xBB\xBF" "1.5"}) {
+    simdjson::padded_string padded(fallback, std::strlen(fallback));
+    double direct_val = 0.0;
+    ASSERT_ERROR(simdjson::internal::direct::parse_padded_document(
+        reinterpret_cast<const uint8_t *>(padded.data()), padded.size(), direct_val),
+        simdjson::UNINITIALIZED);
+  }
+
+  // Padding filled with digits or exponent characters must not be read past len.
+  for (const char *tok : {"1", "1.5", "12345678901234567890123456789012"}) {
+    const size_t tok_len = std::strlen(tok);
+    for (char pad_char : {'9', '0', 'e', '.'}) {
+      std::string cut;
+      cut.reserve(tok_len + simdjson::SIMDJSON_PADDING);
+      cut.append(tok, tok_len);
+      cut.append(simdjson::SIMDJSON_PADDING, pad_char);
+      ASSERT_TRUE(direct_double_matches(
+          simdjson::padded_string_view(cut.data(), tok_len, cut.size())));
+    }
+  }
+
+  // Verify thread-local parser lookup is actually deferred on direct-parsed calls,
+  // and materializes properly on fallback to On Demand or explicit parser() access.
+  {
+    (void)simdjson::ondemand::parser::release_parser();
+    auto djson = "3.25"_padded;
+    double d = 0.0;
+    ASSERT_SUCCESS(simdjson::from(djson).get(d));
+    ASSERT_EQUAL(d, 3.25);
+    auto bjson = "true"_padded;
+    bool b = false;
+    ASSERT_SUCCESS(simdjson::from(bjson).get(b));
+    ASSERT_TRUE(b);
+    ASSERT_TRUE(!simdjson::ondemand::parser::release_parser());
+
+    // On-Demand fallback (object) must lazily allocate the thread-local parser.
+    auto ojson = R"({"k": 1})"_padded;
+    auto ap_obj = simdjson::from(ojson);
+    simdjson::ondemand::object obj;
+    ASSERT_SUCCESS(ap_obj.object().get(obj));
+    int64_t kv = 0;
+    ASSERT_SUCCESS(obj["k"].get(kv));
+    ASSERT_EQUAL(kv, 1);
+    ASSERT_TRUE(simdjson::ondemand::parser::release_parser());
+
+    // Explicit parser() access after a direct parse must also resolve lazily.
+    auto ap = simdjson::from(djson);
+    ASSERT_SUCCESS(ap.result<double>().get(d));
+    ASSERT_EQUAL(d, 3.25);
+    ASSERT_TRUE(!simdjson::ondemand::parser::release_parser());
+    ASSERT_EQUAL(&ap.parser(), &simdjson::ondemand::parser::get_parser());
+    ASSERT_TRUE(simdjson::ondemand::parser::release_parser());
+  }
+  {
+    simdjson::ondemand::parser custom_parser;
+    auto json = "3.25"_padded;
+    auto ap = simdjson::from(custom_parser, json);
+    double d = 0.0;
+    ASSERT_SUCCESS(ap.result<double>().get(d));
+    ASSERT_EQUAL(d, 3.25);
+    ASSERT_EQUAL(&ap.parser(), &custom_parser);
+  }
+  // Owned (non-pointer) parser_type smoke test.
+  {
+    auto ojson = R"({"x": 7})"_padded;
+    simdjson::convert::internal::auto_parser<simdjson::ondemand::parser> owned(
+        simdjson::ondemand::parser{}, simdjson::padded_string_view(ojson));
+    simdjson::ondemand::object obj;
+    ASSERT_SUCCESS(owned.object().get(obj));
+    int64_t x = 0;
+    ASSERT_SUCCESS(obj["x"].get(x));
+    ASSERT_EQUAL(x, 7);
+  }
+  TEST_SUCCEED();
+}
+#endif // SIMDJSON_SUPPORTS_CONCEPTS
+
 bool run() {
   return
 #if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS && SIMDJSON_SUPPORTS_CONCEPTS
       missing_key_optional_player() && missing_key_player() && meeting_time_test() && meeting_test() && bad_player() && good_player() && complicated_weather_test() &&
 #endif
 #if SIMDJSON_SUPPORTS_CONCEPTS
-      simple_no_except() &&
+      simple_no_except() && test_direct_from_double_and_lazy_parser() &&
 #endif
 #if SIMDJSON_EXCEPTIONS && SIMDJSON_SUPPORTS_CONCEPTS
       broken() && simple() && simple_optional() && with_parser() && to_array() &&
