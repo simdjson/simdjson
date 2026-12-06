@@ -194,6 +194,7 @@ bool validate(const char *dirname) {
     return false;
   }
   bool needsep = (strlen(dirname) > 1) && (dirname[strlen(dirname) - 1] != '/');
+  size_t how_many = 0;
   for (int i = 0; i < c; i++) {
     const char *name = entry_list[i]->d_name;
     if (has_extension(name, extension)) {
@@ -210,8 +211,9 @@ bool validate(const char *dirname) {
       auto error = simdjson::padded_string::load(fullpath).get(p);
       if (error) {
         std::cerr << "Could not load the file " << fullpath << std::endl;
-        return EXIT_FAILURE;
+        return false;
       }
+      ++how_many;
       // terrible hack but just to get it working
       float_count = 0;
       int_count = 0;
@@ -228,6 +230,10 @@ bool validate(const char *dirname) {
       }
       free(fullpath);
     }
+  }
+  if (how_many == 0) {
+    fprintf(stderr, "no JSON file found in %s\n", dirname);
+    parse_error |= PARSE_ERROR;
   }
   if ((parse_error & PARSE_ERROR) != 0) {
     printf("NUMBER PARSING FAILS?\n");

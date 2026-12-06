@@ -15,6 +15,9 @@ namespace {
 size_t fail_size = 0;
 // Number of allocations made to fail so far.
 size_t injected = 0;
+// Number of checks where the injection fired, and where it did not.
+size_t fired = 0;
+size_t missed = 0;
 } // namespace
 
 void *operator new[](size_t n, const std::nothrow_t &) noexcept {
@@ -64,8 +67,10 @@ bool allocate_with_failure(P &parser, size_t capacity, size_t depth, size_t byte
   fail_size = 0;
   if (injected == before) {
     std::cout << "  injection did not fire, skipping" << std::endl;
+    missed++;
     return false;
   }
+  fired++;
   return true;
 }
 
@@ -206,5 +211,13 @@ bool run() {
 } // namespace allocation_failure_tests
 
 int main(int argc, char *argv[]) {
-  return test_main(argc, argv, allocation_failure_tests::run);
+  int result = test_main(argc, argv, allocation_failure_tests::run);
+  if (result != EXIT_SUCCESS || missed == 0) { return result; }
+  if (fired > 0) {
+    std::cerr << missed << " injection(s) did not fire while " << fired
+              << " did: an expected allocation size is wrong." << std::endl;
+    return EXIT_FAILURE;
+  }
+  std::cout << "operator new[] is not replaced in the library: test skipped." << std::endl;
+  return 77;
 }

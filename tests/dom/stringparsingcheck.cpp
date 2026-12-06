@@ -308,6 +308,7 @@ bool starts_with(const char *pre, const char *str) {
 
 bool validate(const char *dirname) {
   size_t total_strings = 0;
+  size_t how_many = 0;
   probable_bug = false;
   const char *extension = ".json";
   size_t dirlen = std::strlen(dirname);
@@ -338,8 +339,9 @@ bool validate(const char *dirname) {
       auto error = simdjson::padded_string::load(fullpath).get(p);
       if (error) {
         std::cerr << "Could not load the file " << fullpath << std::endl;
-        return EXIT_FAILURE;
+        return false;
       }
+      ++how_many;
       big_buffer = (char *)malloc(p.size());
       if (big_buffer == NULL) {
         std::cerr << "can't allocate memory" << std::endl;
@@ -369,6 +371,10 @@ bool validate(const char *dirname) {
     }
   }
   printf("%zu strings checked.\n", total_strings);
+  if (how_many == 0) {
+    fprintf(stderr, "no JSON file found in %s\n", dirname);
+    probable_bug = true;
+  }
   if (probable_bug) {
     fprintf(stderr, "STRING PARSING FAILS?\n");
   } else {
