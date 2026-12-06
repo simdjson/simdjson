@@ -154,10 +154,16 @@ simdjson_inline void escape_json_char(char c, char *&out) {
     memcpy(out, "\\\\", 2);
     out += 2;
   } else {
+    SIMDJSON_ASSUME(uint8_t(c) < 32);
     const char *v = escape_tables<>::control[uint8_t(c)];
-    const size_t n = v[1] == 'u' ? 6 : 2;
-    memcpy(out, v, n);
-    out += n;
+    // Constant sizes let the compiler inline the copy instead of calling memcpy.
+    if (simdjson_likely(v[1] != 'u')) {
+      memcpy(out, v, 2);
+      out += 2;
+    } else {
+      memcpy(out, v, 6);
+      out += 6;
+    }
   }
 }
 
