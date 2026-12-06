@@ -487,6 +487,28 @@ bool escape_write_string_escaped_exhaustive() {
   for (int c = 0; c < 32; c++) {
     ASSERT_TRUE(check_escape_matches_reference(std::string(1, char(c))));
   }
+  // Exercise every control character (both 2-byte and 6-byte \u00XX escapes)
+  // through the SIMD block-escape and overlapping tail paths, in addition to
+  // the single-byte loop above.
+  {
+    std::string all_controls;
+    all_controls.reserve(32);
+    for (int c = 0; c < 32; c++) {
+      all_controls.push_back(char(c));
+    }
+    ASSERT_TRUE(check_escape_matches_reference(all_controls));
+    std::string tail_controls;
+    tail_controls.reserve(33);
+    tail_controls.push_back('a');
+    tail_controls.append(all_controls);
+    ASSERT_TRUE(check_escape_matches_reference(tail_controls));
+    std::string padded_controls;
+    padded_controls.reserve(64);
+    padded_controls.append(16, 'a');
+    padded_controls.append(all_controls);
+    padded_controls.append(16, 'z');
+    ASSERT_TRUE(check_escape_matches_reference(padded_controls));
+  }
 
   ASSERT_TRUE(check_escape_matches_reference(std::string(32, '"')));
   ASSERT_TRUE(check_escape_matches_reference(std::string(32, '\\')));
