@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
+#include <string>
 
 namespace {
 // When non-zero, the next nothrow new[] of exactly this many bytes fails.
@@ -39,6 +40,31 @@ void *operator new[](size_t n) {
 void operator delete[](void *p) noexcept { std::free(p); }
 void operator delete[](void *p, size_t) noexcept { std::free(p); }
 void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
+
+#if __cpp_exceptions
+namespace {
+// When non-zero, the next new of at least this many bytes throws. A
+// std::string grows through this form of operator new.
+size_t fail_at_least = 0;
+} // namespace
+
+void *operator new(size_t n) {
+  if (fail_at_least != 0 && n >= fail_at_least) {
+    fail_at_least = 0;
+    injected++;
+    throw std::bad_alloc();
+  }
+  void *p = std::malloc(n == 0 ? 1 : n);
+  if (p == nullptr) { throw std::bad_alloc(); }
+  return p;
+}
+void *operator new(size_t n, const std::nothrow_t &) noexcept {
+  return std::malloc(n == 0 ? 1 : n);
+}
+void operator delete(void *p) noexcept { std::free(p); }
+void operator delete(void *p, size_t) noexcept { std::free(p); }
+void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
+#endif
 
 using namespace simdjson;
 
@@ -194,8 +220,70 @@ bool dom_depth_failure() {
   TEST_SUCCEED();
 }
 
+#if __cpp_exceptions
+// A string with no spare capacity, so that padding it must allocate.
+std::string tight_json() {
+  std::string json = std::string(500, ' ') + "[1,2,3]";
+  json.shrink_to_fit();
+  return json;
+}
+
+// Padding a std::string in place may fail to allocate: the parser must return
+// MEMALLOC instead of terminating, and leave the string usable.
+bool ondemand_iterate_std_string_failure() {
+  TEST_START();
+  ondemand::parser parser;
+  std::string json = tight_json();
+  const size_t before = injected;
+  fail_at_least = json.size() + 1;
+  ondemand::document doc;
+  auto error = parser.iterate(json).get(doc);
+  fail_at_least = 0;
+  if (injected == before) {
+    std::cout << "  injection did not fire, skipping" << std::endl;
+    TEST_SUCCEED();
+  }
+  ASSERT_ERROR( error, MEMALLOC );
+  ASSERT_EQUAL( json.size(), 507 );
+  ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+  size_t count;
+  ASSERT_SUCCESS( doc.count_elements().get(count) );
+  ASSERT_EQUAL( count, 3 );
+  TEST_SUCCEED();
+}
+
+bool ondemand_iterate_many_std_string_failure() {
+  TEST_START();
+  ondemand::parser parser;
+  std::string json = tight_json();
+  const size_t before = injected;
+  fail_at_least = json.size() + 1;
+  ondemand::document_stream stream;
+  auto error = parser.iterate_many(json).get(stream);
+  fail_at_least = 0;
+  if (injected == before) {
+    std::cout << "  injection did not fire, skipping" << std::endl;
+    TEST_SUCCEED();
+  }
+  ASSERT_ERROR( error, MEMALLOC );
+  ASSERT_SUCCESS( parser.iterate_many(json).get(stream) );
+  size_t docs = 0;
+  for (auto doc : stream) {
+    ASSERT_SUCCESS( doc.error() );
+    docs++;
+  }
+  ASSERT_EQUAL( docs, 1 );
+  TEST_SUCCEED();
+}
+#endif
+
 bool run() {
-  return ondemand_structural_indexes_failure() &&
+  return
+#if __cpp_exceptions
+         ondemand_iterate_std_string_failure() &&
+         ondemand_iterate_many_std_string_failure() &&
+#endif
+         ondemand_structural_indexes_failure() &&
          ondemand_string_buffer_failure() &&
          ondemand_fresh_parser_failure() &&
          ondemand_depth_failure() &&

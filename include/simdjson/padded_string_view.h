@@ -171,6 +171,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson_result<padded_string
  * space characters. The resulting padded_string_view will have a length equal to the original
  * string, except maybe for trailing white space characters.
  *
+ * If the string cannot grow (out of memory), std::terminate is called. The
+ * parser functions that take a std::string & return MEMALLOC instead.
+ *
  * @param s The string.
  * @return The padded string.
  */
@@ -180,6 +183,9 @@ inline padded_string_view pad(std::string& s) noexcept;
  * Create a padded_string_view from a string. The capacity of the string will be padded with SIMDJSON_PADDING
  * characters. The resulting padded_string_view will have a length equal to the original
  * string.
+ *
+ * If the string cannot grow (out of memory), std::terminate is called. The
+ * parser functions that take a std::string & return MEMALLOC instead.
  *
  * @param s The string.
  * @return The padded string.
