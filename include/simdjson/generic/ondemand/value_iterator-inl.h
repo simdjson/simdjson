@@ -52,6 +52,7 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start_root_object() noexcept {
+  if (!_json_iter->is_alive()) { return _json_iter->dead_error(); }
   SIMDJSON_TRY( start_container('{', "Not an object", "object") );
   return started_root_object();
 }
@@ -465,6 +466,7 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start_root_array() noexcept {
+  if (!_json_iter->is_alive()) { return _json_iter->dead_error(); }
   SIMDJSON_TRY( start_container('[', "Not an array", "array") );
   return started_root_array();
 }

@@ -82,7 +82,7 @@ simdjson_inline json_iterator::json_iterator(const uint8_t *buf, ondemand::parse
 
 simdjson_inline error_code json_iterator::rewind() noexcept {
   // abandon() let go of the parser: the iterator cannot be walked again.
-  if (!is_alive()) { return error ? error : UNINITIALIZED; }
+  if (!is_alive()) { return dead_error(); }
   token.set_position( root_position() );
   logger::log_headers(); // We start again
   _string_buf_loc = parser->string_buf.get();
@@ -871,6 +871,10 @@ inline simdjson_result<const char *> json_iterator::current_location() const noe
 
 simdjson_inline bool json_iterator::is_alive() const noexcept {
   return parser;
+}
+
+simdjson_inline error_code json_iterator::dead_error() const noexcept {
+  return error ? error : UNINITIALIZED;
 }
 
 simdjson_inline void json_iterator::abandon() noexcept {
