@@ -55,7 +55,7 @@ private:
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_outside_string is overflow saying wether we're currently outside a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -67,9 +67,9 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_outside_string: if we were outside of a string already the effect is
-  // flipped (characters inside strings are outside, and characters outside strings are inside).
-  // We store/check if a character is outside of a string so that the following masks can avoid a NOT.
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
   const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
