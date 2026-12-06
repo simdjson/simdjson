@@ -43,6 +43,23 @@ is no need to set architecture-specific flags yourself (e.g., `-mavx2`, `/AVX2` 
 older processors. _Note:_ for POWER9 processors make sure you compile it with `-mcpu=power9` and `-mtune=power9` to
 get maximum performance.
 
+### x86-64 microarchitecture levels
+
+Stage 1 is dispatched at runtime, but much of the On-Demand code is inlined into your program and
+uses the *builtin* kernel, selected at compile time from your compiler flags. With GCC and clang,
+the builtin kernel is `westmere` or `haswell` only if the flags also enable PCLMULQDQ
+(`__PCLMUL__`). The x86-64 microarchitecture levels (`-march=x86-64-v2`, `-march=x86-64-v3`,
+`-march=x86-64-v4`) do not include PCLMULQDQ, so they get the `fallback` builtin kernel. Adding
+`-mpclmul` gives `westmere` with x86-64-v2 and `haswell` with x86-64-v3 or x86-64-v4 (and `icelake`
+with x86-64-v4 if you also add `-mavx512vbmi2`). Your program then requires PCLMULQDQ, since the
+`fallback` kernel is no longer compiled: only add `-mpclmul` if every processor you deploy to
+supports it.
+
+Note that `simdjson::builtin_implementation()` is compiled into the simdjson library. If you build
+the library and your application with different flags, it reports the builtin kernel of the
+library, not the one inlined into your code. To check the latter, test the macro in a file of your
+application, e.g., `#if SIMDJSON_BUILTIN_IMPLEMENTATION_IS(haswell)`.
+
 ### LoongArch: LSX and LASX
 
 On Loongson processors, simdjson uses the LSX kernel (128-bit) by default, even when the processor
