@@ -2,10 +2,10 @@
 #define SIMDJSON_INTERNAL_DIRECT_PARSE_H
 
 // Single-pass parsers for JSON atoms and arrays of atoms. They do not build a
-// structural index. Except for the double array, they read only buf[0, len)
-// (no padding required). Strings are validated as UTF-8 one at a time; a high
-// byte outside a string makes them return UNINITIALIZED so the caller can fall
-// back to the full parser.
+// structural index. Except for the double and double-array parsers, they read
+// only buf[0, len) (no padding required). Strings are validated as UTF-8 one at
+// a time; a high byte outside a string makes them return UNINITIALIZED so the
+// caller can fall back to the full parser.
 //
 // Not part of the public API.
 
@@ -573,6 +573,28 @@ simdjson_inline error_code parse_double_padded(const uint8_t *&p, double &out) n
   }
   out = d;
   p = q;
+  return SUCCESS;
+}
+
+// Scalar double. Needs SIMDJSON_PADDING readable bytes after len so we can copy
+// a fixed 32-byte chunk into a space-terminated stack buffer without calling
+// variable-length memcpy or trusting padding bytes past len.
+simdjson_inline error_code parse_padded_document(const uint8_t *buf, size_t len, double &out) noexcept {
+  static_assert(32 <= SIMDJSON_PADDING, "scalar double copy requires at least 32 bytes of padding");
+  const uint8_t *p = buf;
+  const uint8_t *end = buf + len;
+  if (!skip_ws(p, end)) { return UNINITIALIZED; }
+  if (p == end) { return EMPTY; }
+  const uint8_t *last = end;
+  while (last > p && is_ws(last[-1])) { last--; }
+  const size_t tok_len = size_t(last - p);
+  if (tok_len > 32) { return UNINITIALIZED; }
+  simdjson_indeterminate uint8_t tmp[48];
+  std::memcpy(tmp, p, 32);
+  std::memset(tmp + tok_len, ' ', 16);
+  const uint8_t *tp = tmp;
+  if (parse_double_padded(tp, out) != SUCCESS) { return UNINITIALIZED; }
+  if (tp != tmp + tok_len) { return UNINITIALIZED; }
   return SUCCESS;
 }
 
