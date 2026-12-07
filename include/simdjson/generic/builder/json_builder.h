@@ -90,6 +90,15 @@ struct basic_writer {
     return grow_slow(n);
   }
 
+  simdjson_really_inline char *cursor() const noexcept { return ptr + pos; }
+  simdjson_really_inline void advance(size_t n) noexcept { pos += n; }
+  simdjson_really_inline void set_cursor(char *p) noexcept { pos = static_cast<size_t>(p - ptr); }
+  simdjson_really_inline void put(char c) noexcept { ptr[pos++] = c; }
+  simdjson_really_inline void put_bytes(const char *src, size_t copy_len, size_t adv_len) noexcept {
+    std::memcpy(ptr + pos, src, copy_len);
+    pos += adv_len;
+  }
+
   simdjson_never_inline bool grow_slow(size_t n) noexcept {
     // Detect overflow.
     // This is pedantic except maybe on 32-bit targets.
@@ -114,17 +123,28 @@ struct basic_writer {
 };
 
 // The unchecked writer writes into a raw buffer that the caller sized with
-// serialized_size_bound: it never grows and needs no string_builder.
+// serialized_size_bound: it never grows and needs no string_builder. Keeping a
+// single write pointer instead of a base+offset pair avoids recomputing
+// base+offset and end-base around every write_uint / write_string_escaped call.
 template <>
 struct basic_writer<false> {
   static constexpr bool checked = false;
-  char *ptr;
-  size_t pos;
+  char *cur;
 
+  simdjson_really_inline explicit basic_writer(char *buffer) noexcept
+      : cur(buffer) {}
   simdjson_really_inline basic_writer(char *buffer, size_t position) noexcept
-      : ptr(buffer), pos(position) {}
+      : cur(buffer + position) {}
 
   simdjson_really_inline bool ensure(size_t) const noexcept { return true; }
+  simdjson_really_inline char *cursor() const noexcept { return cur; }
+  simdjson_really_inline void advance(size_t n) noexcept { cur += n; }
+  simdjson_really_inline void set_cursor(char *p) noexcept { cur = p; }
+  simdjson_really_inline void put(char c) noexcept { *cur++ = c; }
+  simdjson_really_inline void put_bytes(const char *src, size_t copy_len, size_t adv_len) noexcept {
+    std::memcpy(cur, src, copy_len);
+    cur += adv_len;
+  }
 };
 
 using writer = basic_writer<true>;
@@ -275,11 +295,9 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
               std::string(constevalutil::padded_key_length(rest_key_len) - rest_key_len, '\0'));
           if (!w.ensure(constevalutil::padded_key_length(rest_key_len))) { return; }
           if (first) {
-            std::memcpy(w.ptr + w.pos, first_key, constevalutil::padded_key_length(first_key_len));
-            w.pos += first_key_len;
+            w.put_bytes(first_key, constevalutil::padded_key_length(first_key_len), first_key_len);
           } else {
-            std::memcpy(w.ptr + w.pos, rest_key, constevalutil::padded_key_length(rest_key_len));
-            w.pos += rest_key_len;
+            w.put_bytes(rest_key, constevalutil::padded_key_length(rest_key_len), rest_key_len);
           }
           first = false;
           atom_member<dm>(w, t.[:dm:]);
@@ -298,21 +316,20 @@ simdjson_really_inline constexpr void atom(W &w, const T &t) {
   auto end = t.end();
   if (it == end) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "[]", 2);
-    w.pos += 2;
+    w.put_bytes("[]", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '[';
+  w.put('[');
   atom(w, *it);
   ++it;
   for (; it != end; ++it) {
     if (!w.ensure(1)) return;
-    w.ptr[w.pos++] = ',';
+    w.put(',');
     atom(w, *it);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = ']';
+  w.put(']');
 }
 
 template <class W, class T>
@@ -340,9 +357,9 @@ simdjson_really_inline constexpr void atom(W &w, const T &t) {
     if (simdjson_unlikely(input.size() >= ((std::numeric_limits<size_t>::max)() - w.pos) / 6)) { return; }
     if (!w.ensure(2 + 6 * input.size())) { return; }
   }
-  w.ptr[w.pos++] = '"';
-  w.pos += write_string_escaped(input, w.ptr + w.pos);
-  w.ptr[w.pos++] = '"';
+  w.put('"');
+  w.advance(write_string_escaped(input, w.cursor()));
+  w.put('"');
 }
 
 template <class W, concepts::string_view_keyed_map T>
@@ -350,17 +367,16 @@ template <class W, concepts::string_view_keyed_map T>
 simdjson_really_inline constexpr void atom(W &w, const T &m) {
   if (m.empty()) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "{}", 2);
-    w.pos += 2;
+    w.put_bytes("{}", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '{';
+  w.put('{');
   bool first = true;
   for (const auto& [key, value] : m) {
     if (!first) {
       if (!w.ensure(1)) return;
-      w.ptr[w.pos++] = ',';
+      w.put(',');
     }
     first = false;
     // Keys must be convertible to string_view per the concept.
@@ -374,14 +390,14 @@ simdjson_really_inline constexpr void atom(W &w, const T &m) {
       if (simdjson_unlikely(key_sv.size() >= ((std::numeric_limits<size_t>::max)() - w.pos) / 6)) { return; }
       if (!w.ensure(2 + 6 * key_sv.size() + 1)) { return; }
     }
-    w.ptr[w.pos++] = '"';
-    w.pos += write_string_escaped(key_sv, w.ptr + w.pos);
-    w.ptr[w.pos++] = '"';
-    w.ptr[w.pos++] = ':';
+    w.put('"');
+    w.advance(write_string_escaped(key_sv, w.cursor()));
+    w.put('"');
+    w.put(':');
     atom(w, value);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '}';
+  w.put('}');
 }
 
 
@@ -396,35 +412,30 @@ simdjson_really_inline constexpr void atom(W &w, const number_type t) {
   if constexpr (std::is_same_v<number_type, bool>) {
     if (t) {
       if (!w.ensure(4)) return;
-      std::memcpy(w.ptr + w.pos, "true", 4);
-      w.pos += 4;
+      w.put_bytes("true", 4, 4);
     } else {
       if (!w.ensure(5)) return;
-      std::memcpy(w.ptr + w.pos, "false", 5);
-      w.pos += 5;
+      w.put_bytes("false", 5, 5);
     }
   } else if constexpr (std::is_floating_point_v<number_type>) {
     if constexpr (W::checked) {
       call_through_string_builder(w, [&](string_builder &b) { b.append(t); });
     } else {
-      w.pos = size_t(internal::write_double(w.ptr + w.pos, double(t)) - w.ptr);
+      w.set_cursor(internal::write_double(w.cursor(), double(t)));
     }
   } else if constexpr (std::is_unsigned_v<number_type>) {
     if (!w.ensure(20)) return;
-    char *end = internal::write_uint(
-        w.ptr + w.pos, static_cast<uint64_t>(t));
-    w.pos = static_cast<size_t>(end - w.ptr);
+    w.set_cursor(internal::write_uint(w.cursor(), static_cast<uint64_t>(t)));
   } else {
     // signed integral
     if (!w.ensure(20)) return;
     using U = typename std::make_unsigned<number_type>::type;
     bool negative = t < 0;
     U pv = negative ? U(0) - static_cast<U>(t) : static_cast<U>(t);
-    w.ptr[w.pos] = '-';
-    w.pos += negative;
-    char *end = internal::write_uint(
-        w.ptr + w.pos, static_cast<uint64_t>(pv));
-    w.pos = static_cast<size_t>(end - w.ptr);
+    char *p = w.cursor();
+    *p = '-';
+    p += negative;
+    w.set_cursor(internal::write_uint(p, static_cast<uint64_t>(pv)));
   }
 }
 
@@ -439,10 +450,10 @@ simdjson_really_inline void atom_object(W &w, const T &t) {
   } else {
     bool first = true;
     if (!w.ensure(1)) { return; }
-    w.ptr[w.pos++] = '{';
+    w.put('{');
     atom_fields(w, t, first);
     if (!w.ensure(1)) { return; }
-    w.ptr[w.pos++] = '}';
+    w.put('}');
   }
 }
 
@@ -480,8 +491,7 @@ simdjson_really_inline constexpr void atom(W &w, const T &opt) {
     atom(w, opt.value());
   } else {
     if (!w.ensure(4)) return;
-    std::memcpy(w.ptr + w.pos, "null", 4);
-    w.pos += 4;
+    w.put_bytes("null", 4, 4);
   }
 }
 
@@ -493,8 +503,7 @@ simdjson_really_inline constexpr void atom(W &w, const T &ptr) {
     atom(w, *ptr);
   } else {
     if (!w.ensure(4)) return;
-    std::memcpy(w.ptr + w.pos, "null", 4);
-    w.pos += 4;
+    w.put_bytes("null", 4, 4);
   }
 }
 
@@ -509,8 +518,7 @@ simdjson_really_inline void atom(W &w, const T &e) {
     constexpr size_t enum_str_len = std::char_traits<char>::length(enum_str);
     if (e == [:enum_val:]) {
       if (!w.ensure(enum_str_len)) return;
-      std::memcpy(w.ptr + w.pos, enum_str, enum_str_len);
-      w.pos += enum_str_len;
+      w.put_bytes(enum_str, enum_str_len, enum_str_len);
       return;
     }
   };
@@ -531,23 +539,22 @@ template <class W, concepts::appendable_containers T>
 simdjson_really_inline constexpr void atom(W &w, const T &container) {
   if (container.empty()) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "[]", 2);
-    w.pos += 2;
+    w.put_bytes("[]", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '[';
+  w.put('[');
   bool first = true;
   for (const auto& item : container) {
     if (!first) {
       if (!w.ensure(1)) return;
-      w.ptr[w.pos++] = ',';
+      w.put(',');
     }
     first = false;
     atom(w, item);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = ']';
+  w.put(']');
 }
 
 // =============================================================
@@ -702,9 +709,10 @@ simdjson_really_inline void append_bounded(string_builder &b, const T &t) {
       const size_t cap = b.unsafe_capacity();
       // Grow geometrically so that many small appends stay amortized.
       if (pos + bound <= cap || b.unsafe_grow((std::max)(cap * 2, pos + bound))) {
-        unchecked_writer w(b.unsafe_data(), pos);
+        char *const base = b.unsafe_data();
+        unchecked_writer w(base, pos);
         atom(w, t);
-        b.unsafe_set_position(w.pos);
+        b.unsafe_set_position(size_t(w.cursor() - base));
       }
       return;
     }
@@ -801,9 +809,9 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
     auto write = [&z](char *p) noexcept {
-      unchecked_writer w(p, 0);
+      unchecked_writer w(p);
       atom(w, z);
-      return w.pos;
+      return size_t(w.cursor() - p);
     };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
