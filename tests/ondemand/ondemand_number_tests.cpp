@@ -1129,8 +1129,15 @@ namespace number_tests {
     ASSERT_TRUE(check_long_exponent("0e9999999999999999999999999999", 0));
     ASSERT_TRUE(check_long_exponent("-0e+99999999999999999999", -0.0));
     ASSERT_TRUE(check_long_exponent("1.5e-99999999999999999999", 0));
+    // Nineteen digits, with leading zeroes, then at the limits of 64-bit integers.
+    ASSERT_TRUE(check_long_exponent("1e0000000000000000009", 1e9));
+    ASSERT_TRUE(check_long_exponent("1e-0000000000000000009", 1e-9));
+    ASSERT_TRUE(check_long_exponent("1e-9223372036854775808", 0));
+    ASSERT_TRUE(check_long_exponent("1e-18446744073709551616", 0));
     // Still infinite, hence an error.
     ASSERT_TRUE(check_long_exponent("1e99999999999999999999", 0, NUMBER_ERROR));
+    ASSERT_TRUE(check_long_exponent("1e9223372036854775808", 0, NUMBER_ERROR));
+    ASSERT_TRUE(check_long_exponent("1e18446744073709551616", 0, NUMBER_ERROR));
     TEST_SUCCEED();
   }
 

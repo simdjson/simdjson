@@ -725,7 +725,7 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
   // It is possible for parse_digit to overflow.
   // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
@@ -765,7 +765,7 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
