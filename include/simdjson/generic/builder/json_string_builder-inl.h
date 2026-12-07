@@ -548,34 +548,60 @@ simdjson_never_inline char *append_quoted_element_slow(string_builder &b,
 template <std::ranges::contiguous_range R>
   requires (internal::contiguous_string_range<R> && !require_custom_serialization<R>)
 simdjson_inline void string_builder::append(const R &range) noexcept {
-  // Reserve the unescaped size (brackets, commas, quotes, bytes) plus 1/16
-  // for escapes. A 6x worst-case reservation made a fresh builder allocate
-  // several times the output; an exact one made the first escape double
-  // the buffer.
-  size_t bytes = 2;
-  for (const auto &item : range) {
-    const std::string_view sv = item;
-    if (sv.size() > ((std::numeric_limits<size_t>::max)() - 4) / 6 ||
-        sv.size() > (std::numeric_limits<size_t>::max)() - bytes - 3) {
+  using elem_type = std::remove_cv_t<std::ranges::range_value_t<R>>;
+  if constexpr (std::is_pointer_v<elem_type>) {
+    // Avoid scanning every C-string twice with strlen: reserve the minimum
+    // possible output size (brackets, quotes, and commas) and grow
+    // geometrically on demand through the slow path.
+    size_t initial = 2;
+    if constexpr (std::ranges::sized_range<R>) {
+      const size_t n = size_t(std::ranges::size(range));
+      if (simdjson_unlikely(n > ((std::numeric_limits<size_t>::max)() - 2) / 3)) {
+        set_valid(false);
+        return;
+      }
+      initial = 2 + n * 3;
+    }
+    if (!capacity_check(initial)) {
       set_valid(false);
       return;
     }
-    bytes += 3 + sv.size();
-  }
-  const size_t slack = bytes / 16;
-  if (bytes > (std::numeric_limits<size_t>::max)() - slack) {
-    set_valid(false);
-    return;
-  }
-  if (!capacity_check(bytes + slack)) {
-    set_valid(false);
-    return;
+  } else {
+    // Reserve the unescaped size (brackets, commas, quotes, bytes) plus 1/16
+    // for escapes. A 6x worst-case reservation made a fresh builder allocate
+    // several times the output; an exact one made the first escape double
+    // the buffer.
+    size_t bytes = 2;
+    for (const auto &item : range) {
+      const std::string_view sv = item;
+      if (sv.size() > ((std::numeric_limits<size_t>::max)() - 4) / 6 ||
+          sv.size() > (std::numeric_limits<size_t>::max)() - bytes - 3) {
+        set_valid(false);
+        return;
+      }
+      bytes += 3 + sv.size();
+    }
+    const size_t slack = bytes / 16;
+    if (bytes > (std::numeric_limits<size_t>::max)() - slack) {
+      set_valid(false);
+      return;
+    }
+    if (!capacity_check(bytes + slack)) {
+      set_valid(false);
+      return;
+    }
   }
   char *p = buffer_data() + position;
   *p++ = '[';
   bool first = true;
   for (const auto &item : range) {
     const std::string_view sv = item;
+    if constexpr (std::is_pointer_v<elem_type>) {
+      if (simdjson_unlikely(sv.size() > ((std::numeric_limits<size_t>::max)() - 4) / 6)) {
+        set_valid(false);
+        return;
+      }
+    }
     const size_t off = size_t(p - buffer_data());
     // Comma, two quotes, up to 6 bytes per input byte, closing bracket.
     if (simdjson_unlikely(6 * sv.size() + 4 > capacity - off)) {

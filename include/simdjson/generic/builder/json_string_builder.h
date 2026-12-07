@@ -62,13 +62,16 @@ concept integer_array =
     !std::is_same_v<std::ranges::range_value_t<R>, unsigned char>;
 
 namespace internal {
-// Elements must be class types (std::string, std::string_view, ...): a
-// range of const char * would pay strlen twice.
+// Contiguous ranges of string-like elements (std::string, std::string_view,
+// const char *, char *, ...). Pointer elements skip the pre-scan pass in
+// string_builder::append so strlen is only called once per element.
 template <typename R>
 concept contiguous_string_range =
     std::ranges::contiguous_range<R> && !concepts::optional_type<R> &&
     !std::is_convertible_v<R, std::string_view> &&
-    std::is_class_v<std::ranges::range_value_t<R>> &&
+    (std::is_class_v<std::ranges::range_value_t<R>> ||
+     std::is_same_v<std::remove_cv_t<std::ranges::range_value_t<R>>, const char *> ||
+     std::is_same_v<std::remove_cv_t<std::ranges::range_value_t<R>>, char *>) &&
     std::is_convertible_v<std::ranges::range_value_t<R>, std::string_view>;
 } // namespace internal
 #endif
