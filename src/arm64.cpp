@@ -144,6 +144,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return arm64::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(uint8_t *buf, size_t len) const noexcept {
+  return arm64::stage1::json_comment_stripper::strip(buf, len);
+}
+
 simdjson_flatten simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
