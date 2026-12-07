@@ -630,7 +630,9 @@ simdjson_never_inline char *escape_block(const uint8_t *src, char *out,
 }
 
 // Escapes src[i, len) to out, returning the updated output pointer. The input
-// must be the whole string: when len >= 16, the tail reloads its last 16 bytes.
+// must be the whole string and out must already hold the escaped output of
+// src[0, i): when len >= 16, the tail reloads the last 16 bytes and, if none
+// need escaping, rewrites [out - (16 - rem), out + rem) in one store.
 simdjson_really_inline char *escape_from(const uint8_t *src, size_t len,
                                          size_t i, char *out) noexcept {
   while (i + 16 <= len) {
@@ -648,21 +650,42 @@ simdjson_really_inline char *escape_from(const uint8_t *src, size_t len,
     const size_t rem = len - i;
     uint64_t m;
     if (len >= 16) {
-      // The last 16 bytes of the input are in bounds. Bit k of that block's
-      // mask belongs to input position len - 16 + k, so shift it down to align
-      // bit 0 with position i.
-      m = escape_mask(escape_load16(src + len - 16)) >>
-          (escape_mask_bits * (16 - rem));
+      // The last 16 bytes of the input are in bounds. If none of them need
+      // escaping, src[len - 16, i) was already copied verbatim right before
+      // out (even if earlier bytes before len - 16 were escaped), so one
+      // overlapping 16-byte store writes the tail without branching.
+      escape_vector tail = escape_load16(src + len - 16);
+      escape_vector tail_flags = escape_flags(tail);
+      if (simdjson_likely(!escape_any(tail_flags))) {
+        escape_store16(out - (16 - rem), tail);
+        return out + rem;
+      }
+      // Bit k of that block's mask belongs to input position len - 16 + k, so
+      // shift it down to align bit 0 with position i.
+      m = escape_bitmask(tail_flags) >> (escape_mask_bits * (16 - rem));
     } else if (len >= 8) {
       // Here i == 0 and rem == len. Two overlapping 8-byte loads cover
       // [0, 8) and [len - 8, len), which is the whole input since len < 16.
-      uint64_t mm = escape_mask(escape_load8x2(src, src + len - 8));
+      escape_vector flags = escape_flags(escape_load8x2(src, src + len - 8));
+      if (simdjson_likely(!escape_any(flags))) {
+        memcpy(out, src, 8);
+        memcpy(out + len - 8, src + len - 8, 8);
+        return out + len;
+      }
+      uint64_t mm = escape_bitmask(flags);
       constexpr uint64_t low8 = (uint64_t(1) << (escape_mask_bits * 8)) - 1;
       m = (mm & low8) |
           ((mm >> (escape_mask_bits * 8)) << (escape_mask_bits * (len - 8)));
     } else if (len >= 4) {
-      // Same idea with two overlapping 4-byte loads.
+      // Same idea with two overlapping 4-byte loads. The upper 8 bytes of
+      // escape_load4x2 may be zero on SSE2, so inspect only the low 8 bytes.
       uint64_t mm = escape_mask(escape_load4x2(src, src + len - 4));
+      constexpr uint64_t low8 = (uint64_t(1) << (escape_mask_bits * 8)) - 1;
+      if (simdjson_likely((mm & low8) == 0)) {
+        memcpy(out, src, 4);
+        memcpy(out + len - 4, src + len - 4, 4);
+        return out + len;
+      }
       constexpr uint64_t low4 = (uint64_t(1) << (escape_mask_bits * 4)) - 1;
       m = (mm & low4) | (((mm >> (escape_mask_bits * 4)) & low4)
                          << (escape_mask_bits * (len - 4)));
