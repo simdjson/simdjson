@@ -121,13 +121,24 @@ bool shifted_tests(const simdjson::implementation *impl) {
       const std::string spaces(shift, ' ');
       if (!check(impl, spaces + c.input, spaces + c.expected, c.error)) { return false; }
       if (shift >= 2) {
-        const std::string str = "\"" + std::string(shift - 2, 'x') + "\"";
+        // Filled, not built as "\"" + string + "\"". GCC 12 in C++20 reports
+        // that concatenation as an overlapping memcpy (-Wrestrict), and the
+        // tests are built with -Werror.
+        std::string str(shift, 'x');
+        str.front() = '"';
+        str.back() = '"';
         if (!check(impl, str + c.input, str + c.expected, c.error)) { return false; }
-        const std::string comment = "/*" + std::string(shift - 2, '/') + "*/";
+        std::string comment(shift + 2, '/');
+        comment[1] = '*';
+        comment[comment.size() - 2] = '*';
         const std::string blank(comment.size(), ' ');
         if (!check(impl, comment + c.input, blank + c.expected, c.error)) { return false; }
-        const std::string line = "//" + std::string(shift - 2, '*') + "\n";
-        const std::string line_blank = std::string(line.size() - 1, ' ') + "\n";
+        std::string line(shift + 1, '*');
+        line[0] = '/';
+        line[1] = '/';
+        line.back() = '\n';
+        std::string line_blank(line.size(), ' ');
+        line_blank.back() = '\n';
         if (!check(impl, line + c.input, line_blank + c.expected, c.error)) { return false; }
       }
     }
@@ -173,7 +184,8 @@ bool parse_test() {
   simdjson::dom::element doc;
   if (parser.parse(jsonc).get(doc)) { std::cerr << "parse failed: " << jsonc << std::endl; return false; }
   std::string_view url;
-  int64_t size;
+  // GCC 11 does not see that get() writes size before it is read.
+  int64_t size = 0;
   if (doc["url"].get(url) || url != "https://example.com/a//b") { return false; }
   if (doc["options"]["size"].get(size) || size != 10) { return false; }
   simdjson::dom::array list;
