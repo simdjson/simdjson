@@ -1514,6 +1514,40 @@ bool contiguous_cstr_arrays_growth() {
   TEST_SUCCEED();
 }
 
+// A null-terminated list of C strings (like argv): its sentinel is not a
+// pointer and its size() is not const, so only the non-const range is sized.
+struct cstr_null_sentinel {
+  friend bool operator==(const char *const *p, cstr_null_sentinel) {
+    return *p == nullptr;
+  }
+};
+struct cstr_null_terminated_list {
+  const char *const *items;
+  const char *const *begin() const { return items; }
+  cstr_null_sentinel end() const { return {}; }
+  size_t size() {
+    size_t n = 0;
+    while (items[n] != nullptr) {
+      n++;
+    }
+    return n;
+  }
+};
+
+bool contiguous_cstr_arrays_unsized_const() {
+  TEST_START();
+  static_assert(std::ranges::sized_range<cstr_null_terminated_list>);
+  static_assert(!std::ranges::sized_range<const cstr_null_terminated_list>);
+  const char *items[] = {"a", "b\"c", nullptr};
+  const cstr_null_terminated_list list{items};
+  simdjson::builder::string_builder sb(0);
+  sb.append(list);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[\"a\",\"b\\\"c\"]");
+  TEST_SUCCEED();
+}
+
 bool double_double_test() {
   TEST_START();
   std::vector<std::vector<double>> c = {{1.0, 2.0}, {3.0, 4.0}};
@@ -1768,6 +1802,7 @@ bool run() {
          integer_array_reservation_overflow() && contiguous_integer_arrays() &&
          contiguous_string_arrays() && contiguous_string_arrays_growth() &&
          contiguous_cstr_arrays() && contiguous_cstr_arrays_growth() &&
+         contiguous_cstr_arrays_unsized_const() &&
          contiguous_string_arrays_reservation_overflow() &&
          double_double_test() &&
          double_double_test_to_string() && car_test_simple() &&

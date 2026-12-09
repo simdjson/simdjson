@@ -554,7 +554,7 @@ simdjson_inline void string_builder::append(const R &range) noexcept {
     // possible output size (brackets, quotes, and commas) and grow
     // geometrically on demand through the slow path.
     size_t initial = 2;
-    if constexpr (std::ranges::sized_range<R>) {
+    if constexpr (std::ranges::sized_range<const R>) {
       const size_t n = size_t(std::ranges::size(range));
       if (simdjson_unlikely(n > ((std::numeric_limits<size_t>::max)() - 2) / 3)) {
         set_valid(false);
