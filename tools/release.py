@@ -32,6 +32,7 @@ def run_command(command_list, **kwargs):
     print("the commandline is {}".format(process.args))
     if process.returncode:
         print("Failed to run %s" % command_list[-1])
+    return process.returncode
 
 branch_result = call_command(["git", "rev-parse", "--abbrev-ref", "HEAD"])
 
@@ -127,12 +128,13 @@ print("%s modified" % version_file)
 
 cmake_file = os.path.join(main_dir, "CMakeLists.txt")
 
-number = 0
 pattern = re.compile(r"set\(SIMDJSON_LIB_SOVERSION \"(\d+)\" CACHE STRING \"simdjson library soversion\"\)")
 with open(cmake_file) as file:
     m = pattern.search(file.read())
-    if m:
-        number = int(m.group(1))
+if not m:
+    print("could not find SIMDJSON_LIB_SOVERSION in %s" % cmake_file)
+    sys.exit(1)
+number = int(m.group(1))
 print("so library number %i" % number)
 
 least_minor = (current_version[0] != new_version[0]) or (current_version[1] != new_version[1])
@@ -156,7 +158,8 @@ for line in fileinput.input(doxyfile, inplace=True, backup='.bak'):
 print("modified %s, a backup was made" % doxyfile)
 
 
-run_command(["python3", os.path.join(main_dir, "singleheader", "amalgamate.py")], stdout=subprocess.DEVNULL)
+if run_command(["python3", os.path.join(main_dir, "singleheader", "amalgamate.py")], stdout=subprocess.DEVNULL):
+    sys.exit(1)
 
 try:
     run_command(["doxygen"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=main_dir)
