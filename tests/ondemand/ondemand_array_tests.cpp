@@ -1,5 +1,8 @@
 #include "simdjson.h"
 #include "test_ondemand.h"
+#include <string>
+#include <string_view>
+#include <vector>
 
 using namespace simdjson;
 
@@ -825,6 +828,233 @@ namespace array_tests {
     TEST_SUCCEED();
   }
 
+#if SIMDJSON_SUPPORTS_CONCEPTS
+  struct recursive_node {
+    std::vector<recursive_node> children{};
+    friend simdjson::error_code tag_invoke(simdjson::deserialize_tag, auto &val, recursive_node &out) {
+      return val.get(out.children);
+    }
+  };
+
+  bool deserialize_empty_and_nested_vectors() {
+    TEST_START();
+    ondemand::parser parser;
+
+    // Empty and whitespace-only arrays for trivially copyable, string, and bool elements.
+    for (std::string_view raw : {"[]", "[   \n\t  ]"}) {
+      padded_string json(raw);
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<int64_t> nums;
+      ASSERT_SUCCESS(doc.get(nums));
+      ASSERT_TRUE(nums.empty());
+      ASSERT_EQUAL(nums.capacity(), 0);
+
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<std::string> strs;
+      ASSERT_SUCCESS(doc.get(strs));
+      ASSERT_TRUE(strs.empty());
+      ASSERT_EQUAL(strs.capacity(), 0);
+
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<bool> flags;
+      ASSERT_SUCCESS(doc.get(flags));
+      ASSERT_TRUE(flags.empty());
+    }
+
+    // Non-empty array exercises unlocking the empty-check iterator before the main loop.
+    {
+      auto json = "[1, 2, 3]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<int64_t> nums;
+      ASSERT_SUCCESS(doc.get(nums));
+      ASSERT_EQUAL(nums.size(), 3);
+      ASSERT_EQUAL(nums[0], 1);
+      ASSERT_EQUAL(nums[1], 2);
+      ASSERT_EQUAL(nums[2], 3);
+    }
+    {
+      auto json = "[true, false, true]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<bool> flags;
+      ASSERT_SUCCESS(doc.get(flags));
+      ASSERT_EQUAL(flags.size(), 3);
+      ASSERT_TRUE(flags[0]);
+      ASSERT_TRUE(!flags[1]);
+      ASSERT_TRUE(flags[2]);
+    }
+
+    // Non-root object fields (depth > 1) and missing-field error propagation.
+    {
+      auto json = R"({"a": [], "b": [1, 2]})"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      ondemand::object obj;
+      ASSERT_SUCCESS(doc.get_object().get(obj));
+      std::vector<int64_t> a;
+      ASSERT_SUCCESS(obj["a"].get(a));
+      ASSERT_TRUE(a.empty());
+      std::vector<int64_t> b;
+      ASSERT_SUCCESS(obj["b"].get(b));
+      ASSERT_EQUAL(b.size(), 2);
+      ASSERT_EQUAL(b[0], 1);
+      ASSERT_EQUAL(b[1], 2);
+      std::vector<int64_t> missing;
+      ASSERT_ERROR(obj["missing"].get_array().get(missing), NO_SUCH_FIELD);
+    }
+
+    // Nested empty and non-empty vectors.
+    {
+      auto json = "[[], [1, 2], [], [3], []]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::vector<std::vector<int64_t>> nested;
+      ASSERT_SUCCESS(doc.get(nested));
+      ASSERT_EQUAL(nested.size(), 5);
+      ASSERT_TRUE(nested[0].empty());
+      ASSERT_EQUAL(nested[1].size(), 2);
+      ASSERT_EQUAL(nested[1][0], 1);
+      ASSERT_EQUAL(nested[1][1], 2);
+      ASSERT_TRUE(nested[2].empty());
+      ASSERT_EQUAL(nested[3].size(), 1);
+      ASSERT_EQUAL(nested[3][0], 3);
+      ASSERT_TRUE(nested[4].empty());
+    }
+
+    // Recursive same-type vector exercises empty inner arrays while outer scratch is busy.
+    {
+      auto json = "[[], [[]], [[], []]]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      recursive_node root;
+      ASSERT_SUCCESS(doc.get(root));
+      ASSERT_EQUAL(root.children.size(), 3);
+      ASSERT_TRUE(root.children[0].children.empty());
+      ASSERT_EQUAL(root.children[1].children.size(), 1);
+      ASSERT_TRUE(root.children[1].children[0].children.empty());
+      ASSERT_EQUAL(root.children[2].children.size(), 2);
+      ASSERT_TRUE(root.children[2].children[0].children.empty());
+      ASSERT_TRUE(root.children[2].children[1].children.empty());
+    }
+
+    // Direct ondemand::array deserialization on empty and non-empty arrays.
+    {
+      auto json = "[[], [10, 20]]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      ondemand::array outer;
+      ASSERT_SUCCESS(doc.get_array().get(outer));
+      size_t idx = 0;
+      for (auto elem : outer) {
+        ondemand::array inner;
+        ASSERT_SUCCESS(elem.get_array().get(inner));
+        std::vector<int64_t> v;
+        ASSERT_SUCCESS(inner.get(v));
+        if (idx == 0) {
+          ASSERT_TRUE(v.empty());
+        } else {
+          ASSERT_EQUAL(v.size(), 2);
+          ASSERT_EQUAL(v[0], 10);
+          ASSERT_EQUAL(v[1], 20);
+        }
+        idx++;
+      }
+      ASSERT_EQUAL(idx, 2);
+    }
+
+    // Pre-reserved and pre-populated output vectors preserve capacity and existing elements.
+    {
+      auto empty_json = "[]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(empty_json).get(doc));
+      std::vector<int64_t> reserved;
+      reserved.reserve(16);
+      ASSERT_SUCCESS(doc.get(reserved));
+      ASSERT_TRUE(reserved.empty());
+      ASSERT_TRUE(reserved.capacity() >= 16);
+
+      ASSERT_SUCCESS(parser.iterate(empty_json).get(doc));
+      std::vector<int64_t> out = {42};
+      ASSERT_SUCCESS(doc.get(out));
+      ASSERT_EQUAL(out.size(), 1);
+      ASSERT_EQUAL(out[0], 42);
+
+      auto non_empty_json = "[1, 2]"_padded;
+      ASSERT_SUCCESS(parser.iterate(non_empty_json).get(doc));
+      ASSERT_SUCCESS(doc.get(out));
+      ASSERT_EQUAL(out.size(), 3);
+      ASSERT_EQUAL(out[0], 42);
+      ASSERT_EQUAL(out[1], 1);
+      ASSERT_EQUAL(out[2], 2);
+    }
+
+#if SIMDJSON_DEVELOPMENT_CHECKS
+    // Locked or already-iterated ondemand::array must still report OUT_OF_ORDER_ITERATION.
+    {
+      auto empty_json = "[]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(empty_json).get(doc));
+      ondemand::array arr;
+      ASSERT_SUCCESS(doc.get_array().get(arr));
+      {
+        auto held = arr.begin();
+        ASSERT_SUCCESS(held.error());
+        std::vector<int64_t> v;
+        ASSERT_ERROR(arr.get(v), OUT_OF_ORDER_ITERATION);
+      }
+    }
+    {
+      auto json = "[1, 2]"_padded;
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      ondemand::array arr;
+      ASSERT_SUCCESS(doc.get_array().get(arr));
+      for (auto elem : arr) {
+        int64_t val = 0;
+        ASSERT_SUCCESS(elem.get(val));
+        std::vector<int64_t> v;
+        ASSERT_ERROR(arr.get(v), OUT_OF_ORDER_ITERATION);
+      }
+      std::vector<int64_t> after;
+      ASSERT_ERROR(arr.get(after), OUT_OF_ORDER_ITERATION);
+    }
+#endif // SIMDJSON_DEVELOPMENT_CHECKS
+
+    TEST_SUCCEED();
+  }
+
+  bool deserialize_empty_vector_errors() {
+    TEST_START();
+    ondemand::parser parser;
+    // Malformed arrays must still report the expected error codes.
+    struct bad_case {
+      std::string_view raw;
+      simdjson::error_code expected;
+    };
+    const bad_case bad_cases[] = {
+        {"[", INCOMPLETE_ARRAY_OR_OBJECT},
+        {"[,]", INCORRECT_TYPE},
+        {"[1, 2", INCOMPLETE_ARRAY_OR_OBJECT},
+        {"[1 2]", TAPE_ERROR},
+        {"[1, \"bad\"]", INCORRECT_TYPE},
+    };
+    for (const auto &bc : bad_cases) {
+      padded_string json(bc.raw);
+      ondemand::document doc;
+      simdjson::error_code err = parser.iterate(json).get(doc);
+      if (!err) {
+        std::vector<int64_t> nums;
+        err = doc.get(nums);
+      }
+      ASSERT_ERROR(err, bc.expected);
+    }
+
+    TEST_SUCCEED();
+  }
+#endif // SIMDJSON_SUPPORTS_CONCEPTS
+
 #if SIMDJSON_EXCEPTIONS
 
   bool iterate_array_exception() {
@@ -890,6 +1120,10 @@ namespace array_tests {
            iterate_document_array() &&
            iterate_empty_array() &&
            iterate_array_partial_children() &&
+#if SIMDJSON_SUPPORTS_CONCEPTS
+           deserialize_empty_and_nested_vectors() &&
+           deserialize_empty_vector_errors() &&
+#endif // SIMDJSON_SUPPORTS_CONCEPTS
 #if SIMDJSON_EXCEPTIONS
            empty_rewind_convoluted_with_exceptions() &&
            iterate_array_exception() &&
