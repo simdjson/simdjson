@@ -727,9 +727,8 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
   auto start_exp = p;
   uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -760,7 +759,7 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
