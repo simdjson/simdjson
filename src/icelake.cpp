@@ -41,9 +41,14 @@ alignas(64) static constexpr uint8_t incomplete_bounds[64] = {
     0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x70, 0x60, 0x40};
 
 struct utf8_checker {
-  __m512i error{_mm512_setzero_si512()};
-  __m512i prev_input_block{_mm512_setzero_si512()};
-  __m512i prev_incomplete{_mm512_setzero_si512()};
+  __m512i error;
+  __m512i prev_input_block;
+  __m512i prev_incomplete;
+
+  simdjson_inline utf8_checker()
+      : error(_mm512_setzero_si512()),
+        prev_input_block(_mm512_setzero_si512()),
+        prev_incomplete(_mm512_setzero_si512()) {}
 
   simdjson_inline void check_next_input(const simd::simd8x64<uint8_t>& input) {
     const __m512i bytes = input.chunks[0];
