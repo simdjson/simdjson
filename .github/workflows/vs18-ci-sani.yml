@@ -34,7 +34,12 @@ jobs:
         cmake -G "${{matrix.gen}}" -A ${{matrix.arch}} -DSIMDJSON_SANITIZE=ON -DSIMDJSON_DEVELOPER_MODE=ON -DSIMDJSON_COMPETITION=OFF -DBUILD_SHARED_LIBS=${{matrix.shared}} -B build
     - name: Build
       run: cmake --build build --config ${{matrix.build_type}} --verbose
+    - name: Put the address-sanitizer runtime on the PATH
+      shell: pwsh
+      run: |
+        $cl = (Get-ChildItem build/CMakeFiles -Recurse -Filter CMakeCXXCompiler.cmake | Select-String -Pattern '^set\(CMAKE_CXX_COMPILER "(.*)"\)').Matches[0].Groups[1].Value
+        Add-Content -Path $env:GITHUB_PATH -Value (Split-Path -Parent $cl)
     - name: Run tests
       run: |
         cd build
-        ctest -C ${{matrix.build_type}}  -LE explicitonly  --output-on-failure
+        ctest -C ${{matrix.build_type}}  -LE explicitonly  --timeout 900 --output-on-failure
