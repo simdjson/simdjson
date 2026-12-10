@@ -86,6 +86,9 @@ float from_chars_float(const char *first) noexcept;
   #define simdjson_deprecated __declspec(deprecated)
 
   #define simdjson_really_inline __forceinline
+  // simdjson_really_inline cannot be put on a lambda: this variant goes after the lambda's
+  // parameter list. It is empty for Visual Studio.
+  #define simdjson_lambda_really_inline
   #define simdjson_never_inline inline __declspec(noinline)
   #define simdjson_really_flatten [[msvc::flatten]]
 
@@ -127,6 +130,7 @@ float from_chars_float(const char *first) noexcept;
   #define simdjson_deprecated __attribute__((deprecated))
 
   #define simdjson_really_inline inline __attribute__((always_inline))
+  #define simdjson_lambda_really_inline __attribute__((always_inline))
   #define simdjson_never_inline inline __attribute__((noinline))
   #define simdjson_really_flatten [[gnu::flatten]]
 
