@@ -1081,8 +1081,15 @@ namespace number_tests {
   }
 #endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
 
+  bool check_stored_double(double actual, double expected) {
+    ASSERT_EQUAL(actual, expected);
+    ASSERT_EQUAL(std::signbit(actual), std::signbit(expected));
+    return true;
+  }
+
   // Checks get_double(), get_float() and their _in_string variants, at the
-  // root and inside an array.
+  // root and inside an array. get_number() and the DOM parser go through
+  // parse_exponent; get_double() does not.
   bool check_long_exponent(const std::string &number, double expected, error_code expected_error = SUCCESS) {
     simdjson::padded_string root(number);
     simdjson::padded_string array("[" + number + "]");
@@ -1117,6 +1124,28 @@ namespace number_tests {
     ASSERT_SUCCESS(parser.iterate(quoted_array).get(doc));
     ASSERT_ERROR(doc.get_array().at(0).get_float_in_string().get(f), expected_error);
     if (!expected_error) { ASSERT_EQUAL(f, float(expected)); }
+
+    ondemand::number num;
+    ASSERT_SUCCESS(parser.iterate(root).get(doc));
+    ASSERT_ERROR(doc.get_number().get(num), expected_error);
+    if (!expected_error) {
+      ASSERT_EQUAL(num.get_number_type(), ondemand::number_type::floating_point_number);
+      ASSERT_TRUE(check_stored_double(num.get_double(), expected));
+    }
+    ASSERT_SUCCESS(parser.iterate(array).get(doc));
+    ASSERT_ERROR(doc.get_array().at(0).get_number().get(num), expected_error);
+    if (!expected_error) {
+      ASSERT_EQUAL(num.get_number_type(), ondemand::number_type::floating_point_number);
+      ASSERT_TRUE(check_stored_double(num.get_double(), expected));
+    }
+
+    dom::parser dom_parser;
+    dom::element element;
+    ASSERT_ERROR(dom_parser.parse(root).get(element), expected_error);
+    if (!expected_error) {
+      ASSERT_SUCCESS(element.get_double().get(d));
+      ASSERT_TRUE(check_stored_double(d, expected));
+    }
     return true;
   }
 
@@ -1129,8 +1158,15 @@ namespace number_tests {
     ASSERT_TRUE(check_long_exponent("0e9999999999999999999999999999", 0));
     ASSERT_TRUE(check_long_exponent("-0e+99999999999999999999", -0.0));
     ASSERT_TRUE(check_long_exponent("1.5e-99999999999999999999", 0));
+    // Nineteen digits, with leading zeroes, then at the limits of 64-bit integers.
+    ASSERT_TRUE(check_long_exponent("1e0000000000000000009", 1e9));
+    ASSERT_TRUE(check_long_exponent("1e-0000000000000000009", 1e-9));
+    ASSERT_TRUE(check_long_exponent("1e-9223372036854775808", 0));
+    ASSERT_TRUE(check_long_exponent("1e-18446744073709551616", 0));
     // Still infinite, hence an error.
     ASSERT_TRUE(check_long_exponent("1e99999999999999999999", 0, NUMBER_ERROR));
+    ASSERT_TRUE(check_long_exponent("1e9223372036854775808", 0, NUMBER_ERROR));
+    ASSERT_TRUE(check_long_exponent("1e18446744073709551616", 0, NUMBER_ERROR));
     TEST_SUCCEED();
   }
 
