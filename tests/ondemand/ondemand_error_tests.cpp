@@ -905,8 +905,52 @@ namespace error_tests {
   }
 #endif // SIMDJSON_EXCEPTIONS
 
+  // Using a document after a fatal error is a misuse, but it must not crash:
+  // the accessors report the fatal error again.
+  bool use_after_fatal_error() {
+    TEST_START();
+    ondemand::parser parser;
+    auto json = R"({"a":1 "b":2})"_padded;
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::object obj;
+    ASSERT_SUCCESS(doc.get_object().get(obj));
+    simdjson::error_code error = simdjson::SUCCESS;
+    for (auto field : obj) {
+      if (field.error()) {
+        error = field.error();
+        break;
+      }
+    }
+    ASSERT_ERROR(error, TAPE_ERROR);
+    ASSERT_FALSE(doc.is_alive());
+    ASSERT_FALSE(doc.at_end());
+    std::string_view raw;
+    ASSERT_ERROR(doc.raw_json().get(raw), TAPE_ERROR);
+    size_t count;
+    ASSERT_ERROR(doc.count_fields().get(count), TAPE_ERROR);
+    ASSERT_ERROR(doc.count_elements().get(count), TAPE_ERROR);
+    ASSERT_ERROR(doc.get_object().get(obj), TAPE_ERROR);
+    ondemand::array array;
+    ASSERT_ERROR(doc.get_array().get(array), TAPE_ERROR);
+    ondemand::value value;
+    ASSERT_ERROR(doc.get_value().get(value), TAPE_ERROR);
+    ondemand::json_type type;
+    ASSERT_ERROR(doc.type().get(type), TAPE_ERROR);
+    bool flag;
+    ASSERT_ERROR(doc.is_scalar().get(flag), TAPE_ERROR);
+    ASSERT_ERROR(doc.is_null().get(flag), TAPE_ERROR);
+    ASSERT_ERROR(doc["a"].error(), TAPE_ERROR);
+    std::string text;
+    ASSERT_ERROR(simdjson::to_json_string(doc).get(text), TAPE_ERROR);
+    doc.rewind();
+    ASSERT_ERROR(doc.get_object().get(obj), TAPE_ERROR);
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return
+           use_after_fatal_error() &&
            issue2120() &&
            badbadjson() &&
            badbadjson2() &&

@@ -168,7 +168,7 @@ inline int32_t document::current_depth() const noexcept {
 }
 
 inline bool document::at_end() const noexcept {
-  return iter.at_end();
+  return iter.is_alive() && iter.at_end();
 }
 
 
@@ -194,6 +194,7 @@ simdjson_inline simdjson_result<value> document::get_value() noexcept {
 
   // It is the convention throughout the code that  the macro `SIMDJSON_DEVELOPMENT_CHECKS` determines whether
   // we check for OUT_OF_ORDER_ITERATION. Proper on::demand code should never trigger this error.
+  if (!iter.is_alive()) { return iter.dead_error(); }
 #if SIMDJSON_DEVELOPMENT_CHECKS
   if (!iter.at_root()) { return OUT_OF_ORDER_ITERATION; }
 #endif
@@ -320,6 +321,7 @@ simdjson_inline simdjson_result<bool> document::get_bool() noexcept {
   return get_root_value_iterator().get_root_bool(true);
 }
 simdjson_inline simdjson_result<bool> document::is_null() noexcept {
+  if (!iter.is_alive()) { return iter.dead_error(); }
   return get_root_value_iterator().is_root_null(true);
 }
 
@@ -448,6 +450,7 @@ simdjson_inline simdjson_result<value> document::operator[](const char *key) & n
 }
 
 simdjson_warn_unused simdjson_inline error_code document::consume() noexcept {
+  if (!iter.is_alive()) { return iter.dead_error(); }
   bool scalar = false;
   auto error = is_scalar().get(scalar);
   if(error) { return error; }
@@ -505,6 +508,7 @@ simdjson_inline simdjson_result<std::string_view> document::raw_json() noexcept 
 }
 
 simdjson_inline simdjson_result<json_type> document::type() noexcept {
+  if (!iter.is_alive()) { return iter.dead_error(); }
   return get_root_value_iterator().type();
 }
 

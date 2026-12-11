@@ -168,6 +168,12 @@ public:
   simdjson_inline bool is_alive() const noexcept;
 
   /**
+   * The error to return once the iterator is not alive: the fatal error that
+   * made it abandon the document, or UNINITIALIZED.
+   */
+  simdjson_inline error_code dead_error() const noexcept;
+
+  /**
    * Abandon this iterator, setting depth to 0 (as if the document is finished).
    */
   simdjson_inline void abandon() noexcept;
