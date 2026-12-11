@@ -2647,8 +2647,49 @@ namespace document_stream_tests {
     return true;
   }
 
+  // With threads, stage 1 of the next batch runs in the background as soon as
+  // iteration starts: a move must not leave that worker with the source.
+  bool move_started_stream() {
+    std::cout << "Running " << __func__ << std::endl;
+    std::string json;
+    for (int i = 0; i < 300; i++) {
+      json.append("{\"id\":").append(std::to_string(i)).append(",\"pad\":\"xxxxxxxxxxxxxxxx\"}\n");
+    }
+    auto input = simdjson::padded_string(json);
+    simdjson::dom::parser parser;
+    for (int round = 0; round < 500; round++) {
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(input, 256).get(stream));
+      auto it = stream.begin();
+      simdjson::dom::element doc;
+      int64_t id;
+      ASSERT_SUCCESS((*it).get(doc));
+      ASSERT_SUCCESS(doc["id"].get_int64().get(id));
+      ASSERT_EQUAL(id, 0);
+      if (round % 2 == 0) {
+        stream = simdjson::dom::document_stream();
+      } else {
+        simdjson::dom::document_stream moved(std::move(stream));
+      }
+    }
+    // A stream moved before iteration yields every document.
+    simdjson::dom::document_stream stream;
+    ASSERT_SUCCESS(parser.parse_many(input, 256).get(stream));
+    simdjson::dom::document_stream moved(std::move(stream));
+    int64_t expected = 0;
+    for (auto doc : moved) {
+      int64_t id;
+      ASSERT_SUCCESS(doc["id"].get_int64().get(id));
+      ASSERT_EQUAL(id, expected);
+      expected++;
+    }
+    ASSERT_EQUAL(expected, 300);
+    return true;
+  }
+
   bool run() {
-    return stream_does_not_read_past_batch() &&
+    return move_started_stream() &&
+           stream_does_not_read_past_batch() &&
            json_sequence_tests() &&
            scalar_at_window_boundary() &&
            parse_many_number_as_string() &&
