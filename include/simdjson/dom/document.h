@@ -84,7 +84,7 @@ public:
 
 
 private:
-  size_t allocated_capacity{0};
+  internal::size_reset_on_move allocated_capacity{};
   friend class parser;
 }; // class document
 
