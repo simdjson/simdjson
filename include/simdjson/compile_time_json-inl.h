@@ -328,8 +328,9 @@ parse_string(std::string_view json) {
         }
         uint32_t low_bit = code_point_2 - 0xdc00;
         if (low_bit >> 10) {
-          // Not a valid low surrogate
+          // Not a valid low surrogate: it is decoded on its own next.
           code_point = substitution_code_point;
+          cursor -= 6;
         } else {
           code_point = ((code_point - 0xd800) << 10 | low_bit) + 0x10000;
         }
