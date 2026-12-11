@@ -39,6 +39,10 @@ jobs:
           cd buildjustlib &&
           cmake -DCMAKE_INSTALL_PREFIX:PATH=../../../buildjustlib/destination .. &&
           cmake --build .
+      - name: Check SIMDJSON_IMPLEMENTATION validation
+        run: |
+          if cmake -B buildbadimpl -DSIMDJSON_IMPLEMENTATION=does-not-exist; then exit 1; fi
+          cmake -B buildgoodimpl "-DSIMDJSON_IMPLEMENTATION=haswell;fallback"
       - name: Use cmake
         run: |
           mkdir builddebug &&
