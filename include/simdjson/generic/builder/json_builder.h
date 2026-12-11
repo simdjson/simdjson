@@ -180,6 +180,48 @@ consteval bool is_serialized_member(std::meta::info dm) {
       && !simdjson::detail::has_annotation(dm, ^^simdjson::detail::skip_serializing_tag);
 }
 
+// Whether atom() can write a T: a string, a number, an enum, a structure, a
+// type with a custom serializer, or an optional, smart pointer, map or
+// container of such a type.
+template <class T>
+consteval bool has_writer() {
+  if constexpr (require_custom_serialization<T> || std::is_same_v<T, std::string> ||
+                std::is_same_v<T, std::string_view> || std::is_same_v<T, const char *> ||
+                std::is_arithmetic_v<T> || std::is_enum_v<T>) {
+    return true;
+  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
+    return has_writer<std::remove_cvref_t<decltype(*std::declval<const T &>())>>();
+  } else if constexpr (concepts::string_view_keyed_map<T>) {
+    return has_writer<std::remove_cvref_t<typename T::mapped_type>>();
+  } else if constexpr (concepts::container_but_not_string<T> || concepts::appendable_containers<T>) {
+    return std::is_class_v<T> && has_writer<std::remove_cvref_t<std::ranges::range_value_t<T>>>();
+  } else {
+    return std::is_class_v<T>;
+  }
+}
+
+// Whether the member dm can be written, by atom() or by the serialize function
+// of its with<Adapter> annotation. If not, compilation fails with a message
+// that names the member and its type.
+template <std::meta::info dm>
+consteval bool member_has_writer() {
+  using member_type = std::remove_cvref_t<typename [: std::meta::type_of(dm) :]>;
+  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
+  constexpr bool ok = [] {
+    if constexpr (with_type != std::meta::info{}) {
+      using adapter = typename [: with_type :]::adapter;
+      if constexpr (requires(string_builder &b, const member_type &value) { adapter::serialize(b, value); }) {
+        return true;
+      }
+    }
+    return has_writer<member_type>();
+  }();
+  static_assert(ok, std::string("simdjson builder: no JSON writer for member ") +
+                    std::string(std::meta::display_string_of(dm)) + " of type " +
+                    std::string(std::meta::display_string_of(std::meta::type_of(dm))));
+  return ok;
+}
+
 template <class Target, class T, class... Visiting>
 consteval bool members_reach();
 
@@ -244,7 +286,10 @@ simdjson_really_inline bool should_serialize(const V &value) {
 template <auto dm, class W, typename V>
 simdjson_really_inline void atom_member(W &w, const V &value) {
   constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
-  if constexpr (with_type != std::meta::info{}) {
+  if constexpr (!member_has_writer<dm>()) {
+    (void)w;
+    (void)value;
+  } else if constexpr (with_type != std::meta::info{}) {
     using adapter = typename [: with_type :]::adapter;
     if constexpr (requires(string_builder &b) { adapter::serialize(b, value); }) {
       call_through_string_builder(w, [&](string_builder &b) { adapter::serialize(b, value); });
@@ -597,8 +642,12 @@ consteval bool is_bounded() {
     bool bounded = true;
     template for (constexpr auto dm : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
       if constexpr (annotation_detail::is_serialized_member(dm)) {
-        bounded = bounded && simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t) == std::meta::info{} &&
-                  is_bounded<std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
+        if constexpr (!annotation_detail::member_has_writer<dm>() ||
+                      simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t) != std::meta::info{}) {
+          bounded = false;
+        } else {
+          bounded = bounded && is_bounded<std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
+        }
       }
     };
     return bounded;
