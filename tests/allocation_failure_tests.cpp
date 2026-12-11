@@ -15,6 +15,9 @@ namespace {
 size_t fail_size = 0;
 // Number of allocations made to fail so far.
 size_t injected = 0;
+// Number of library-side checks where the injection fired, and where it did not.
+size_t fired = 0;
+size_t missed = 0;
 } // namespace
 
 void *operator new[](size_t n, const std::nothrow_t &) noexcept {
@@ -64,8 +67,10 @@ bool allocate_with_failure(P &parser, size_t capacity, size_t depth, size_t byte
   fail_size = 0;
   if (injected == before) {
     std::cout << "  injection did not fire, skipping" << std::endl;
+    missed++;
     return false;
   }
+  fired++;
   return true;
 }
 
@@ -119,15 +124,19 @@ bool ondemand_string_buffer_failure() {
   TEST_START();
   ondemand::parser parser;
   ASSERT_SUCCESS( parser.allocate(1024, 64) );
-  error_code err;
-  if (allocate_with_failure(parser, 4096, 64, ondemand_string_bytes(4096), err)) {
-    ASSERT_ERROR( err, MEMALLOC );
-    ASSERT_EQUAL( parser.capacity(), 1024 );
-    ASSERT_EQUAL( parser.max_depth(), 64 );
-    int64_t sum;
-    if (!sum_ondemand(parser, sum)) { return false; }
-    ASSERT_EQUAL( sum, 6 );
-  }
+  // The string buffer is allocated by inline header code, so the injection
+  // fires even when simdjson is a DLL.
+  size_t before = injected;
+  fail_size = ondemand_string_bytes(4096);
+  error_code err = parser.allocate(4096, 64);
+  fail_size = 0;
+  ASSERT_EQUAL( injected, before + 1 );
+  ASSERT_ERROR( err, MEMALLOC );
+  ASSERT_EQUAL( parser.capacity(), 1024 );
+  ASSERT_EQUAL( parser.max_depth(), 64 );
+  int64_t sum;
+  if (!sum_ondemand(parser, sum)) { return false; }
+  ASSERT_EQUAL( sum, 6 );
   TEST_SUCCEED();
 }
 
@@ -206,5 +215,13 @@ bool run() {
 } // namespace allocation_failure_tests
 
 int main(int argc, char *argv[]) {
-  return test_main(argc, argv, allocation_failure_tests::run);
+  int result = test_main(argc, argv, allocation_failure_tests::run);
+  if (result != EXIT_SUCCESS || missed == 0) { return result; }
+  if (fired > 0) {
+    std::cerr << missed << " injection(s) did not fire while " << fired
+              << " did: an expected allocation size is wrong." << std::endl;
+    return EXIT_FAILURE;
+  }
+  std::cout << "operator new[] is not replaced in the library: library-side checks skipped." << std::endl;
+  return 77;
 }
