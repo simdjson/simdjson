@@ -162,6 +162,7 @@ print("the commandline is {}".format(cp.args))
 
 if(cp.returncode != 0):
     print("Failed to run amalgamate")
+    sys.exit(1)
 
 print("running doxygen")
 try:
