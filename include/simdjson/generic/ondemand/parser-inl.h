@@ -182,7 +182,9 @@ simdjson_warn_unused simdjson_inline simdjson_result<document> parser::iterate(s
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<document> parser::iterate(std::string &json) & noexcept {
-  return iterate(pad_with_reserve(json));
+  padded_string_view padded;
+  SIMDJSON_TRY(simdjson::internal::try_pad_with_reserve(json, padded));
+  return iterate(padded);
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<document> parser::iterate(const std::string &json) & noexcept {
@@ -443,7 +445,9 @@ inline simdjson_result<document_stream> parser::iterate_many(const std::string &
   return iterate_many(padded_string_view(s), batch_size);
 }
 inline simdjson_result<document_stream> parser::iterate_many(std::string &s, size_t batch_size) noexcept {
-  return iterate_many(pad(s), batch_size);
+  padded_string_view padded;
+  SIMDJSON_TRY(simdjson::internal::try_pad(s, padded));
+  return iterate_many(padded, batch_size);
 }
 
 #ifndef SIMDJSON_DISABLE_DEPRECATED_API
@@ -479,7 +483,9 @@ inline simdjson_result<document_stream> parser::iterate_many(const std::string &
   return iterate_many(padded_string_view(s), batch_size, allow_comma_separated);
 }
 inline simdjson_result<document_stream> parser::iterate_many(std::string &s, size_t batch_size, bool allow_comma_separated) noexcept {
-  return iterate_many(pad(s), batch_size, allow_comma_separated);
+  padded_string_view padded;
+  SIMDJSON_TRY(simdjson::internal::try_pad(s, padded));
+  return iterate_many(padded, batch_size, allow_comma_separated);
 }
 SIMDJSON_POP_DISABLE_WARNINGS
 #endif // SIMDJSON_DISABLE_DEPRECATED_API
@@ -522,7 +528,9 @@ inline simdjson_result<document_stream> parser::iterate_many(const std::string &
   return iterate_many(padded_string_view(s), batch_size, format);
 }
 inline simdjson_result<document_stream> parser::iterate_many(std::string &s, size_t batch_size, stream_format format) noexcept {
-  return iterate_many(pad(s), batch_size, format);
+  padded_string_view padded;
+  SIMDJSON_TRY(simdjson::internal::try_pad(s, padded));
+  return iterate_many(padded, batch_size, format);
 }
 inline simdjson_result<document_stream> parser::iterate_many(const padded_string &s, size_t batch_size, stream_format format) noexcept {
   return iterate_many(padded_string_view(s), batch_size, format);
