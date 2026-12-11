@@ -1413,6 +1413,141 @@ bool contiguous_string_arrays_growth() {
   TEST_SUCCEED();
 }
 
+bool contiguous_cstr_arrays() {
+  TEST_START();
+  simdjson::builder::string_builder sb;
+  std::vector<const char *> v = {"a\"b", "\n", "", "\x01", "\\"};
+  sb.append(v);
+
+  // Mutable char* elements, std::array, std::span, C-style array, and empty.
+  std::string m1 = "hello";
+  std::string m2 = "w\"rld";
+  std::vector<char *> mv = {m1.data(), m2.data()};
+  sb.append(mv);
+
+  std::array<const char *, 2> arr = {"x", "y"};
+  sb.append(arr);
+
+  std::span<const char *const> sp(arr);
+  sb.append(sp);
+
+  const char *c_arr[2] = {"p", "q"};
+  sb.append(c_arr);
+
+  std::vector<const char *> empty;
+  sb.append(empty);
+
+  // Single empty C-string exercises the 2 + 3 * n minimum reservation boundary.
+  std::vector<const char *> one_empty = {""};
+  sb.append(one_empty);
+
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(
+      p,
+      "[\"a\\\"b\",\"\\n\",\"\",\"\\u0001\",\"\\\\\"][\"hello\",\"w\\\"rld\"][\"x\",\"y\"][\"x\",\"y\"][\"p\",\"q\"][][\"\"]");
+
+  // A char array itself must still serialize as a single JSON string.
+  simdjson::builder::string_builder sb_lit;
+  const char literal[4] = "abc";
+  sb_lit.append(literal);
+  ASSERT_SUCCESS(sb_lit.view().get(p));
+  ASSERT_EQUAL(p, "\"abc\"");
+
+  // Verify simdjson::to_json (both fresh and reused output string).
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(v).get(out));
+  ASSERT_EQUAL(out, "[\"a\\\"b\",\"\\n\",\"\",\"\\u0001\",\"\\\\\"]");
+  ASSERT_SUCCESS(simdjson::to_json(arr, out));
+  ASSERT_EQUAL(out, "[\"x\",\"y\"]");
+  ASSERT_SUCCESS(simdjson::to_json(empty, out));
+  ASSERT_EQUAL(out, "[]");
+  TEST_SUCCEED();
+}
+
+// Growth and slow-path coverage for contiguous C-string ranges across lengths
+// around the 512-byte stack buffer threshold, starting from small capacities.
+bool contiguous_cstr_arrays_growth() {
+  TEST_START();
+  std::vector<std::string> storage;
+  for (size_t len : {size_t(0), size_t(1), size_t(100), size_t(511), size_t(512),
+                     size_t(513), size_t(1000)}) {
+    storage.push_back(std::string(len, 'a'));
+    storage.push_back(std::string(len, '"'));
+    storage.push_back(std::string(len, '\x1f'));
+  }
+  std::vector<const char *> ptrs;
+  ptrs.reserve(storage.size());
+  for (const auto &s : storage) {
+    ptrs.push_back(s.c_str());
+  }
+  std::string prefix(37, ' ');
+  simdjson::builder::string_builder ref;
+  ref.append_raw(prefix);
+  ref.start_array();
+  for (size_t i = 0; i < ptrs.size(); i++) {
+    if (i) {
+      ref.append_comma();
+    }
+    ref.escape_and_append_with_quotes(ptrs[i]);
+  }
+  ref.end_array();
+  std::string_view expected;
+  ASSERT_SUCCESS(ref.view().get(expected));
+  for (size_t cap = 0; cap <= expected.size() + 1; cap += (cap < 4200 ? 1 : 997)) {
+    simdjson::builder::string_builder sb(cap);
+    sb.append_raw(prefix);
+    sb.append(ptrs);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, expected);
+  }
+  // Empty array on a zero-capacity builder must reserve room for "[]".
+  {
+    simdjson::builder::string_builder sb(0);
+    std::vector<const char *> empty;
+    sb.append(empty);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, "[]");
+  }
+  TEST_SUCCEED();
+}
+
+// A null-terminated list of C strings (like argv): its sentinel is not a
+// pointer and its size() is not const, so only the non-const range is sized.
+struct cstr_null_sentinel {
+  friend bool operator==(const char *const *p, cstr_null_sentinel) {
+    return *p == nullptr;
+  }
+};
+struct cstr_null_terminated_list {
+  const char *const *items;
+  const char *const *begin() const { return items; }
+  cstr_null_sentinel end() const { return {}; }
+  size_t size() {
+    size_t n = 0;
+    while (items[n] != nullptr) {
+      n++;
+    }
+    return n;
+  }
+};
+
+bool contiguous_cstr_arrays_unsized_const() {
+  TEST_START();
+  static_assert(std::ranges::sized_range<cstr_null_terminated_list>);
+  static_assert(!std::ranges::sized_range<const cstr_null_terminated_list>);
+  const char *items[] = {"a", "b\"c", nullptr};
+  const cstr_null_terminated_list list{items};
+  simdjson::builder::string_builder sb(0);
+  sb.append(list);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[\"a\",\"b\\\"c\"]");
+  TEST_SUCCEED();
+}
+
 bool double_double_test() {
   TEST_START();
   std::vector<std::vector<double>> c = {{1.0, 2.0}, {3.0, 4.0}};
@@ -1666,6 +1801,8 @@ bool run() {
          integer_array_bounded_reservation() &&
          integer_array_reservation_overflow() && contiguous_integer_arrays() &&
          contiguous_string_arrays() && contiguous_string_arrays_growth() &&
+         contiguous_cstr_arrays() && contiguous_cstr_arrays_growth() &&
+         contiguous_cstr_arrays_unsized_const() &&
          contiguous_string_arrays_reservation_overflow() &&
          double_double_test() &&
          double_double_test_to_string() && car_test_simple() &&
