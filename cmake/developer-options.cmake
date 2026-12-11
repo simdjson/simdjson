@@ -33,7 +33,9 @@ undefined behavior.")
         -fsanitize=address -fno-omit-frame-pointer -fno-sanitize-recover=all
     )
   elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    add_compile_options(-fsanitize=address)
+    add_compile_options(-fsanitize=address /Z7)
+    add_compile_definitions(_DISABLE_STRING_ANNOTATION)
+    add_link_options(/DEBUG)
     link_libraries(-fsanitize=address)
   else()
     message(
