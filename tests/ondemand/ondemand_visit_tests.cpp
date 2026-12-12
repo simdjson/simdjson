@@ -1074,6 +1074,49 @@ namespace visit_tests {
     TEST_SUCCEED();
   }
 
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+  // The last value of an incomplete document is read within the input, whatever the padding.
+  bool value_visit_scalar_cut_by_end() {
+    TEST_START();
+    struct example { const char *text; const char *complete; error_code error; };
+    const example examples[] = {
+      {R"({"a":"abcd)", nullptr, STRING_ERROR},
+      {R"({"a":"ab\)", nullptr, STRING_ERROR},
+      {R"({"a":"ab\")", nullptr, STRING_ERROR},
+      {R"({"a":"abcd")", R"({"a":"abcd"})", SUCCESS},
+      {R"({"a":12)", R"({"a":12})", SUCCESS},
+      {R"({"a":-1.5)", R"({"a":-1.5})", SUCCESS},
+      {R"({"a":true)", R"({"a":true})", SUCCESS},
+      {R"({"a":tru)", nullptr, T_ATOM_ERROR},
+      {R"({"a":nul)", nullptr, N_ATOM_ERROR},
+    };
+    ondemand::parser parser;
+    for (char pad : {'\0', ' ', '3', 'e', 'l', '"', 'a'}) {
+      for (const example &e : examples) {
+        std::cout << "  " << e.text << " padded with '" << pad << "'" << std::endl;
+        std::string buf(e.text);
+        const size_t len = buf.size();
+        buf.append(SIMDJSON_PADDING, pad);
+        buf[buf.size() - 1] = ' ';
+        ondemand::document doc;
+        ASSERT_SUCCESS(parser.iterate_allow_incomplete_json(padded_string_view(buf.data(), len, buf.size())).get(doc));
+        recording_visitor visitor;
+        ASSERT_ERROR(doc["a"].visit(visitor), e.error);
+        if (e.complete) {
+          padded_string json{std::string(e.complete)};
+          ondemand::parser complete_parser;
+          ondemand::document complete_doc;
+          ASSERT_SUCCESS(complete_parser.iterate(json).get(complete_doc));
+          recording_visitor expected;
+          ASSERT_SUCCESS(complete_doc["a"].visit(expected));
+          ASSERT_EQUAL(visitor.rec.out, expected.rec.out);
+        }
+      }
+    }
+    TEST_SUCCEED();
+  }
+#endif
+
   bool run() {
     return valid_documents() &&
            example_files() &&
@@ -1110,6 +1153,9 @@ namespace visit_tests {
            value_visit_errors() &&
            value_visit_string_buffer() &&
            value_visit_depth() &&
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+           value_visit_scalar_cut_by_end() &&
+#endif
            true;
   }
 
