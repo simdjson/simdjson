@@ -13,6 +13,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
