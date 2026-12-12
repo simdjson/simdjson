@@ -29,7 +29,7 @@ public:
    *
    * @param other The document to take. Its capacity is zeroed and it is invalidated.
    */
-  document(document &&other) noexcept = default;
+  simdjson_inline document(document &&other) noexcept;
   /** @private */
   document(const document &) = delete; // Disallow copying
   /**
@@ -37,7 +37,7 @@ public:
    *
    * @param other The document to take. Its capacity is zeroed.
    */
-  document &operator=(document &&other) noexcept = default;
+  simdjson_inline document &operator=(document &&other) noexcept;
   /** @private */
   document &operator=(const document &) = delete; // Disallow copying
 

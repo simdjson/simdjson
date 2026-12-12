@@ -488,6 +488,49 @@ namespace parse_api_tests {
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC diagnostic pop
 #endif
+  // A moved-from document reports no capacity, so that a parser given that
+  // document allocates its buffers again instead of writing through the null
+  // tape it was left with. See
+  // https://github.com/simdjson/simdjson/issues/3180
+  bool parser_reusing_moved_from_document() {
+    std::cout << "Running " << __func__ << std::endl;
+    const std::string big_text = "[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]";
+    const padded_string big(big_text);
+    dom::parser parser;
+    dom::document doc;
+    element root;
+    ASSERT_SUCCESS( parser.parse_into_document(doc, big).get(root) );
+
+    dom::document taken(std::move(doc));
+    ASSERT_EQUAL( doc.capacity(), size_t(0) );
+    ASSERT_SUCCESS( parser.parse_into_document(doc, BASIC_JSON).get(root) );
+    ASSERT_EQUAL( simdjson::to_string(root), std::string("[1,2,3]") );
+    ASSERT_EQUAL( simdjson::to_string(taken.root()), big_text );
+
+    dom::document taken_again;
+    taken_again = std::move(taken);
+    ASSERT_EQUAL( taken.capacity(), size_t(0) );
+    ASSERT_SUCCESS( parser.parse_into_document(taken, BASIC_JSON).get(root) );
+    ASSERT_EQUAL( simdjson::to_string(root), std::string("[1,2,3]") );
+    ASSERT_EQUAL( simdjson::to_string(taken_again.root()), big_text );
+    return true;
+  }
+
+  // Same for the loaded_bytes buffer of a moved-from parser: read_file() must
+  // allocate it again rather than read the file into a null pointer.
+  bool parser_reusing_moved_from_parser() {
+    std::cout << "Running " << __func__ << std::endl;
+    dom::parser parser;
+    element root;
+    ASSERT_SUCCESS( parser.load(TWITTER_JSON).get(root) );
+
+    dom::parser taken(std::move(parser));
+    ASSERT_SUCCESS( taken.load(SMALLDEMO_JSON).get(root) );
+    // SMALLDEMO_JSON is shorter than TWITTER_JSON, so the stale capacity of the
+    // moved-from parser looks large enough.
+    ASSERT_SUCCESS( parser.load(SMALLDEMO_JSON).get(root) );
+    return true;
+  }
 #if SIMDJSON_EXCEPTIONS
 
   bool issue_2375() {
@@ -778,6 +821,8 @@ namespace parse_api_tests {
   bool run() {
     return parser_load_empty() &&
            parser_moving_parser() &&
+           parser_reusing_moved_from_document() &&
+           parser_reusing_moved_from_parser() &&
            parser_parse() &&
            parser_parse_many() &&
 #ifdef SIMDJSON_ENABLE_DEPRECATED_API

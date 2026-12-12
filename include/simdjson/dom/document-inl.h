@@ -10,6 +10,7 @@
 #include "simdjson/internal/jsonformatutils.h"
 
 #include <cstring>
+#include <utility>
 
 namespace simdjson {
 namespace dom {
@@ -17,6 +18,26 @@ namespace dom {
 //
 // document inline implementation
 //
+
+// The buffers are taken and allocated_capacity goes with them: a moved-from
+// document must report no capacity, or parser::ensure_capacity() would skip
+// the allocation and stage 2 would write through the null tape.
+simdjson_inline document::document(document &&other) noexcept
+  : tape{std::move(other.tape)}, string_buf{std::move(other.string_buf)},
+    allocated_capacity{other.allocated_capacity} {
+  other.allocated_capacity = 0;
+}
+
+simdjson_inline document &document::operator=(document &&other) noexcept {
+  if (this != &other) {
+    tape = std::move(other.tape);
+    string_buf = std::move(other.string_buf);
+    allocated_capacity = other.allocated_capacity;
+    other.allocated_capacity = 0;
+  }
+  return *this;
+}
+
 inline element document::root() const noexcept {
   return element(internal::tape_ref(this, 1));
 }
