@@ -192,10 +192,18 @@ base_formatter<formatter>::key(std::string_view unescaped) {
 template <class formatter>
 simdjson_inline void
 base_formatter<formatter>::string(std::string_view unescaped) {
-  one_char('\"');
   // Each input byte becomes at most 6 output bytes. Escaping the string in
   // pieces bounds the room reserved ahead of a long string.
   constexpr size_t piece = 4096;
+  if (unescaped.size() <= piece) {
+    char *out = buffer.reserve(6 * unescaped.size() + 2);
+    *out++ = '\"';
+    out += escape_best::write_string_escaped(unescaped, out);
+    *out++ = '\"';
+    buffer.set_end(out);
+    return;
+  }
+  one_char('\"');
   for (size_t i = 0; i < unescaped.size(); i += piece) {
     const std::string_view part = unescaped.substr(i, piece);
     char *out = buffer.reserve(6 * part.size());
