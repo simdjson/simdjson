@@ -81,9 +81,9 @@ public:
    */
   simdjson_inline document_stream() noexcept;
   /** Move one document_stream to another. */
-  simdjson_inline document_stream(document_stream &&other) noexcept = default;
+  simdjson_inline document_stream(document_stream &&other) noexcept;
   /** Move one document_stream to another. */
-  simdjson_inline document_stream &operator=(document_stream &&other) noexcept = default;
+  simdjson_inline document_stream &operator=(document_stream &&other) noexcept;
 
   simdjson_inline ~document_stream() noexcept;
   /**
