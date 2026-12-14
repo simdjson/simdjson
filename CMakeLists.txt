@@ -402,13 +402,11 @@ if(SIMDJSON_INSTALL)
     include(CMakePackageConfigHelpers)
     include(GNUInstallDirs)
 
-    if(SIMDJSON_SINGLEHEADER)
-      install(
-          FILES singleheader/simdjson.h
-          DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-          COMPONENT simdjson_Development
-      )
-    endif()
+    install(
+        FILES singleheader/simdjson.h
+        DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
+        COMPONENT simdjson_Development
+    )
 
     install(
         TARGETS simdjson

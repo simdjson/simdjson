@@ -39,6 +39,14 @@ jobs:
           cd buildjustlib &&
           cmake -DCMAKE_INSTALL_PREFIX:PATH=../../../buildjustlib/destination .. &&
           cmake --build .
+      - name: Install simdjson built as a subproject
+        run: |
+          cmake -S tests/installation_tests/subproject -B buildsubproject -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX:PATH=$PWD/buildsubproject/destination &&
+          cmake --build buildsubproject &&
+          cmake --install buildsubproject &&
+          cmake -S tests/installation_tests/find -B buildsubproject/find -DCMAKE_PREFIX_PATH=$PWD/buildsubproject/destination &&
+          cmake --build buildsubproject/find &&
+          buildsubproject/find/repro
       - name: Use cmake
         run: |
           mkdir builddebug &&
