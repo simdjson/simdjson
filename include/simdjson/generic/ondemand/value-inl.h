@@ -340,9 +340,27 @@ simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
     case '{': case '[':
       error = json_iter.visit_container(visitor, iter.start_position(), size_t(iter.depth() - 1));
       break;
-    // A scalar value is nested in a container: its parser reads inside the document.
-    case '"': error = json_iter.visit_string(json, false, visitor); break;
-    default: error = json_iter.visit_scalar(json, visitor); break;
+    // A scalar value is nested in a container: its parser reads inside the document, unless
+    // the value is the last token of an incomplete document.
+    case '"':
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      if (json_iter.allow_incomplete_json() &&
+          !raw_json_string_is_quote_terminated(json, uint32_t(json_iter.remaining_input_length(json)))) {
+        error = STRING_ERROR;
+        break;
+      }
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      error = json_iter.visit_string(json, false, visitor);
+      break;
+    default:
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      if (json_iter.allow_incomplete_json()) {
+        error = json_iter.visit_scalar(json_iter.scalar_within_input(json), visitor);
+        break;
+      }
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      error = json_iter.visit_scalar(json, visitor);
+      break;
   }
   json_iter._string_buf_loc = string_buf_loc;
   return error;

@@ -169,7 +169,7 @@ template <typename Tuple, std::size_t... Is>
 simdjson_really_inline error_code dispatch_value(
     std::size_t idx, Tuple& handlers, value v, std::index_sequence<Is...>) {
   error_code err = SUCCESS;
-  auto try_one = [&](auto Ic) {
+  auto try_one = [&](auto Ic) simdjson_lambda_really_inline {
     constexpr std::size_t I = decltype(Ic)::value;
     if (idx == I) {
       auto&& h = std::get<I>(handlers);
@@ -204,9 +204,11 @@ simdjson_flatten simdjson_inline for_each_result object::for_each(Handlers&&... 
   auto handlers = std::forward_as_tuple(std::forward<Handlers>(on_match)...);
   // Reuse the single (index, value) implementation via a tiny adapter.
   // The adapter is called once per *matched* key (very few); the hot path
-  // (iteration + match_raw + seen bitset) stays exactly the same.
+  // (iteration + match_raw + seen bitset) stays exactly the same. The adapter is
+  // forced inline so that Clang drops its body at once and still inlines the
+  // handlers it calls.
   return this->template for_each<Selector>(
-      [&](std::size_t i, value v) -> error_code {
+      [&](std::size_t i, value v) simdjson_lambda_really_inline -> error_code {
         return key_selector_for_each_detail::dispatch_value(
             i, handlers, v, std::make_index_sequence<Selector::size()>{});
       });

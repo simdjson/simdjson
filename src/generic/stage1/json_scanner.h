@@ -16,7 +16,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -25,23 +25,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -56,8 +55,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -65,28 +64,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -111,9 +92,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -136,8 +117,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -145,14 +128,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 

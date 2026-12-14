@@ -193,6 +193,17 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
   }
 
   if constexpr (std::is_same_v<T, std::vector<value_type>> && !std::is_same_v<value_type, bool>) {
+    // Avoid touching thread-local scratch storage for empty arrays. The inner
+    // scope releases array_iterator before the main loop under
+    // SIMDJSON_DEVELOPMENT_CHECKS.
+    {
+      auto it = arr.begin();
+      SIMDJSON_TRY(it.error());
+      auto end = arr.end();
+      if (it == end) {
+        return SUCCESS;
+      }
+    }
     // Collect the elements in a per-thread scratch vector that keeps its
     // capacity from call to call, then move them into out after reserving the
     // exact size: out is allocated once instead of being regrown. A nested

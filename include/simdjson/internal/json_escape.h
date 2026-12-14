@@ -155,9 +155,8 @@ simdjson_inline void escape_json_char(char c, char *&out) {
     out += 2;
   } else {
     const char *v = escape_tables<>::control[uint8_t(c)];
-    const size_t n = v[1] == 'u' ? 6 : 2;
-    memcpy(out, v, n);
-    out += n;
+    memcpy(out, v, 6);
+    out += v[1] == 'u' ? 6 : 2;
   }
 }
 
@@ -669,6 +668,13 @@ simdjson_really_inline char *escape_from(const uint8_t *src, size_t len,
                          << (escape_mask_bits * (len - 4)));
     } else {
       // Fewer than 4 bytes: at most three table lookups, no need for SIMD.
+      // Positions 0, len / 2 and len - 1 cover every byte when len < 4.
+      if (simdjson_likely(!(escape_tables<>::quotable[src[0]] |
+                            escape_tables<>::quotable[src[len >> 1]] |
+                            escape_tables<>::quotable[src[len - 1]]))) {
+        copy_lt16(out, src, len);
+        return out + len;
+      }
       for (size_t k = 0; k < len; k++) {
         uint8_t c = src[k];
         if (escape_tables<>::quotable[c]) {

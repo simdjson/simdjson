@@ -215,6 +215,9 @@ simdjson::padded_input input2(json_str);  // May avoid copying
 ondemand::document doc2 = parser.iterate(input2);
 ```
 
+A `padded_input` may point into the string it was given, so that string must
+outlive it. A temporary `std::string` is rejected at compile time.
+
 The simdjson library also accepts `std::string` instances directly---if the provided
 reference is non-const, it will allocate padding as needed:
 

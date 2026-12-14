@@ -745,7 +745,7 @@ private:
   std::unique_ptr<char[]> loaded_bytes;
 
   /** Capacity of loaded_bytes buffer. */
-  size_t _loaded_bytes_capacity{0};
+  internal::size_reset_on_move _loaded_bytes_capacity{};
 
   // all nodes are stored on the doc.tape using a 64-bit word.
   //
