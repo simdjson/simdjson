@@ -52,6 +52,13 @@ if (SIMDJSON_EXCEPTIONS)
   endif()
 endif()
 
+# A padded_input may point into its std::string argument, so it must reject a
+# temporary. We match "deleted" so that the test cannot pass because of some
+# unrelated error.
+add_dual_compile_test(dangling_padded_input_stdstring)
+set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY WILL_FAIL FALSE)
+set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
+
 # An array, object or value taken from the temporary returned by simdjson::from
 # would point into a destroyed document. simdjson::from needs C++20; we match
 # "deleted" so that the test cannot pass because of some unrelated error.
