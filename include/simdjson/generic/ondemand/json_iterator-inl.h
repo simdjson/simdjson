@@ -90,12 +90,14 @@ simdjson_inline error_code json_iterator::rewind() noexcept {
   return SUCCESS;
 }
 
-inline bool json_iterator::balanced() const noexcept {
-  token_iterator ti(token);
+simdjson_inline bool json_iterator::balanced() const noexcept {
+  return balanced(token.buf, root_position(), last_position());
+}
+
+simdjson_never_inline bool json_iterator::balanced(const uint8_t *json, token_position first, token_position last) noexcept {
   int32_t count{0};
-  ti.set_position( root_position() );
-  while(ti.peek() <= peek_last()) {
-    switch (*ti.return_current_and_advance())
+  for (token_position pos = first; pos <= last; pos++) {
+    switch (json[*pos])
     {
     case '[': case '{':
       count++;
