@@ -86,7 +86,9 @@ inline bool padded_string_view::remove_utf8_bom() noexcept {
 inline std::ostream& operator<<(std::ostream& out, simdjson_result<padded_string_view> &s) noexcept(false) { return out << s.value(); }
 #endif
 
-inline padded_string_view pad(std::string& s) noexcept {
+namespace internal {
+// pad() and pad_with_reserve() without noexcept: a failed allocation throws.
+inline padded_string_view pad_or_throw(std::string& s) {
   size_t existing_padding = 0;
   for (size_t i = s.size(); i > 0; i--) {
     char c = s[i - 1];
@@ -105,11 +107,49 @@ inline padded_string_view pad(std::string& s) noexcept {
   return padded_string_view(s.data(), s.size() - needed_padding, s.size());
 }
 
-inline padded_string_view pad_with_reserve(std::string& s) noexcept {
+inline padded_string_view pad_with_reserve_or_throw(std::string& s) {
   if (s.capacity() - s.size() < SIMDJSON_PADDING) {
     s.reserve(s.size() + SIMDJSON_PADDING );
   }
   return padded_string_view(s.data(), s.size(), s.capacity());
+}
+
+// Pads s as pad() does, but returns MEMALLOC if the allocation fails.
+inline error_code try_pad(std::string& s, padded_string_view& out) noexcept {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+  try {
+    out = pad_or_throw(s);
+  } catch (...) { // std::bad_alloc or std::length_error
+    return MEMALLOC;
+  }
+#else
+  out = pad_or_throw(s);
+#endif
+  return SUCCESS;
+}
+
+// Pads s as pad_with_reserve() does, but returns MEMALLOC if the allocation
+// fails.
+inline error_code try_pad_with_reserve(std::string& s, padded_string_view& out) noexcept {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+  try {
+    out = pad_with_reserve_or_throw(s);
+  } catch (...) { // std::bad_alloc or std::length_error
+    return MEMALLOC;
+  }
+#else
+  out = pad_with_reserve_or_throw(s);
+#endif
+  return SUCCESS;
+}
+} // namespace internal
+
+inline padded_string_view pad(std::string& s) noexcept {
+  return internal::pad_or_throw(s);
+}
+
+inline padded_string_view pad_with_reserve(std::string& s) noexcept {
+  return internal::pad_with_reserve_or_throw(s);
 }
 
 inline uint32_t get_page_size() noexcept {

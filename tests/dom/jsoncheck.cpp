@@ -68,7 +68,7 @@ bool validate(const char *dirname) {
         std::cerr << "Could not load the file " << fullpath << std::endl;
         free(fullpath);
         delete[] is_file_as_expected;
-        return EXIT_FAILURE;
+        return false;
       }
       simdjson::dom::parser parser;
       auto errorcode = parser.parse(p).error();
@@ -93,6 +93,10 @@ bool validate(const char *dirname) {
     }
   }
   printf("%zu files checked.\n", how_many);
+  if (how_many == 0) {
+    fprintf(stderr, "no JSON file found in %s\n", dirname);
+    everything_fine = false;
+  }
   if (everything_fine) {
     printf("All ok!\n");
   } else {
