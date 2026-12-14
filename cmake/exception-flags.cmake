@@ -23,7 +23,7 @@ editing CMAKE_CXX_FLAGS")
     # Because we cannot change the flag above on an individual target (yet), the
     # definition below must similarly be added globally
     add_definitions(-D_HAS_EXCEPTIONS=0)
-  elseif(CMAKE_COMPILER_IS_GNUCC)
-    simdjson_add_props(target_link_libraries PRIVATE -fno-exceptions)
+  elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    simdjson_add_props(target_compile_options PRIVATE -fno-exceptions)
   endif()
 endif()
