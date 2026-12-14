@@ -307,6 +307,37 @@ namespace builder_tests {
     ASSERT_SUCCESS(sb.view().get(view));
     ASSERT_EQUAL(view, "[" + expected + "," + expected + "]");
 
+    // Exercise every unchecked_writer helper (put, put_bytes, cursor, advance,
+    // set_cursor) on empty containers, booleans, signed/unsigned ints, enums,
+    // and null optionals, both via to_json and append at a non-zero offset.
+    enum class Color { Red, Blue };
+    struct AllHelpers {
+      bool t{true};
+      bool f{false};
+      int64_t neg{-42};
+      uint64_t u{7};
+      double d{1.5};
+      Color color{Color::Blue};
+      std::optional<int> none{};
+      std::vector<int> empty_vec{};
+      std::map<std::string, int> empty_map{};
+      std::string text{"hi\"there"};
+    };
+    const AllHelpers ah{};
+    const std::string ah_expected =
+        R"({"t":true,"f":false,"neg":-42,"u":7,"d":1.5,"color":"Blue","none":null,"empty_vec":[],"empty_map":{},"text":"hi\"there"})";
+    ASSERT_SUCCESS(builder::to_json(ah, json));
+    ASSERT_EQUAL(json, ah_expected);
+    builder::string_builder sb2;
+    sb2.append_raw("{\"item\":");
+    builder::append(sb2, ah);
+    sb2.append_raw("}");
+    ASSERT_SUCCESS(sb2.view().get(view));
+    std::string wrapped("{\"item\":");
+    wrapped.append(ah_expected);
+    wrapped.append("}");
+    ASSERT_EQUAL(view, wrapped);
+
 #endif
     TEST_SUCCEED();
   }

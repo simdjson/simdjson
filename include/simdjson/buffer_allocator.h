@@ -100,6 +100,36 @@ private:
   const buffer_allocator *allocator_{nullptr};
 };
 
+/**
+ * The capacity of a buffer that a move takes away: a move leaves it at zero
+ * in the source, so that a moved-from object reallocates before it writes.
+ */
+class size_reset_on_move {
+public:
+  size_reset_on_move() noexcept = default;
+  size_reset_on_move(size_t value) noexcept : value_{value} {}
+  size_reset_on_move(const size_reset_on_move &) = delete;
+  size_reset_on_move &operator=(const size_reset_on_move &) = delete;
+  size_reset_on_move(size_reset_on_move &&other) noexcept : value_{other.value_} {
+    other.value_ = 0;
+  }
+  size_reset_on_move &operator=(size_reset_on_move &&other) noexcept {
+    if (this != &other) {
+      value_ = other.value_;
+      other.value_ = 0;
+    }
+    return *this;
+  }
+  size_reset_on_move &operator=(size_t value) noexcept {
+    value_ = value;
+    return *this;
+  }
+  simdjson_inline operator size_t() const noexcept { return value_; }
+
+private:
+  size_t value_{0};
+};
+
 } // namespace internal
 } // namespace simdjson
 
