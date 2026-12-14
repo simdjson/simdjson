@@ -461,6 +461,25 @@ bool test_simple_object_str() {
 }
 
 /**
+ * An escape that follows a lone high surrogate is decoded on its own, as at runtime with
+ * replacement.
+ */
+bool test_lone_surrogate() {
+    TEST_START();
+    constexpr auto doc = simdjson::compile_time::parse_json<R"({
+        "twice": "\uD800\uD800", "then_e": "\uD800\u00e9", "alone": "\uD800x", "low": "\uDC00",
+        "pair": "\uD83D\uDE00"
+    })">();
+    static_assert(std::string_view(doc.twice) == "\xef\xbf\xbd\xef\xbf\xbd");
+    static_assert(std::string_view(doc.then_e) == "\xef\xbf\xbd\xc3\xa9");
+    static_assert(std::string_view(doc.alone) == "\xef\xbf\xbdx");
+    static_assert(std::string_view(doc.low) == "\xef\xbf\xbd");
+    static_assert(std::string_view(doc.pair) == "\xf0\x9f\x98\x80");
+    ASSERT_EQUAL(std::string_view(doc.then_e), "\xef\xbf\xbd\xc3\xa9"sv);
+    TEST_SUCCEED();
+}
+
+/**
  * Test 18: Simple object with string values and nested object
  */
 bool test_simple_object_str_with_obj() {
@@ -759,6 +778,7 @@ bool run() {
            test_empty_arrays() &&
            simple_array() &&
            test_complex_mixed_str() &&
+           test_lone_surrogate() &&
            array_of_objects() &&
            test_user_config_example() &&
            test_nested_servers_example() &&
