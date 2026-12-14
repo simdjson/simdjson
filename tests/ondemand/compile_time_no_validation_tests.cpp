@@ -184,6 +184,40 @@ bool test_path_with_root_prefix() {
   TEST_SUCCEED();
 }
 
+// A pointer or path that does not match the document must return an error.
+template <constevalutil::fixed_string Pointer>
+bool pointer_error(error_code expected) {
+  ondemand::parser parser;
+  ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(TEST_JSON).get(doc));
+  ondemand::value value;
+  ASSERT_ERROR(ondemand::json_path::at_pointer_compiled<Pointer>(doc).get(value), expected);
+  return true;
+}
+
+template <constevalutil::fixed_string Path>
+bool path_error(error_code expected) {
+  ondemand::parser parser;
+  ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(TEST_JSON).get(doc));
+  ondemand::value value;
+  ASSERT_ERROR(ondemand::json_path::at_path_compiled<Path>(doc).get(value), expected);
+  return true;
+}
+
+bool test_mismatched_document() {
+  TEST_START();
+  if (!pointer_error<"/missing/0">(NO_SUCH_FIELD)) { return false; }
+  if (!pointer_error<"/missing/city">(NO_SUCH_FIELD)) { return false; }
+  if (!pointer_error<"/address/0">(INCORRECT_TYPE)) { return false; }
+  if (!pointer_error<"/scores/city">(INCORRECT_TYPE)) { return false; }
+  if (!path_error<"$.missing[0]">(NO_SUCH_FIELD)) { return false; }
+  if (!path_error<"$.missing.city">(NO_SUCH_FIELD)) { return false; }
+  if (!path_error<"$.address[0]">(INCORRECT_TYPE)) { return false; }
+  if (!path_error<"$.scores.city">(INCORRECT_TYPE)) { return false; }
+  TEST_SUCCEED();
+}
+
 } // namespace compile_time_no_validation_tests
 
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -209,6 +243,7 @@ int main(int argc, char *argv[]) {
   if (!compile_time_no_validation_tests::test_path_mixed_notation()) { return EXIT_FAILURE; }
   if (!compile_time_no_validation_tests::test_path_all_bracket_notation()) { return EXIT_FAILURE; }
   if (!compile_time_no_validation_tests::test_path_with_root_prefix()) { return EXIT_FAILURE; }
+  if (!compile_time_no_validation_tests::test_mismatched_document()) { return EXIT_FAILURE; }
 
   std::cout << "All compile-time accessor tests WITHOUT validation passed!" << std::endl;
   return EXIT_SUCCESS;
