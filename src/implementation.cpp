@@ -201,8 +201,8 @@ public:
   simdjson_warn_unused bool validate_utf8(const char * buf, size_t len) const noexcept final override {
     return set_best()->validate_utf8(buf, len);
   }
-  simdjson_warn_unused error_code strip_comments(uint8_t *buf, size_t len) const noexcept final {
-    return set_best()->strip_comments(buf, len);
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final {
+    return set_best()->strip_comments(src, dst, len);
   }
   simdjson_inline detect_best_supported_implementation_on_first_use() noexcept : implementation("best_supported_detector", "Detects the best supported implementation and sets it", 0) {}
 private:
@@ -257,7 +257,7 @@ public:
   simdjson_warn_unused error_code minify(const uint8_t *, size_t, uint8_t *, size_t &) const noexcept final override {
     return UNSUPPORTED_ARCHITECTURE;
   }
-  simdjson_warn_unused error_code strip_comments(uint8_t *, size_t) const noexcept final override {
+  simdjson_warn_unused error_code strip_comments(const uint8_t *, uint8_t *, size_t) const noexcept final override {
     return UNSUPPORTED_ARCHITECTURE;
   }
   simdjson_warn_unused bool validate_utf8(const char *, size_t) const noexcept final override {
@@ -341,7 +341,10 @@ simdjson_warn_unused error_code minify(const char *buf, size_t len, char *dst, s
   return get_active_implementation()->minify(reinterpret_cast<const uint8_t *>(buf), len, reinterpret_cast<uint8_t *>(dst), dst_len);
 }
 simdjson_warn_unused error_code strip_comments(char *buf, size_t len) noexcept {
-  return get_active_implementation()->strip_comments(reinterpret_cast<uint8_t *>(buf), len);
+  return get_active_implementation()->strip_comments(reinterpret_cast<const uint8_t *>(buf), reinterpret_cast<uint8_t *>(buf), len);
+}
+simdjson_warn_unused error_code strip_comments(const char *src, char *dst, size_t len) noexcept {
+  return get_active_implementation()->strip_comments(reinterpret_cast<const uint8_t *>(src), reinterpret_cast<uint8_t *>(dst), len);
 }
 simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) noexcept {
   return get_active_implementation()->validate_utf8(buf, len);

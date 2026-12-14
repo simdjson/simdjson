@@ -20,6 +20,10 @@ namespace stage1 {
  *
  * A backslash escapes the next byte inside and outside of strings, as in
  * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
  */
 struct json_comment_scanner {
   // The first four states are the ones that the SIMD stripper can carry
@@ -35,8 +39,43 @@ struct json_comment_scanner {
     BLOCK_COMMENT_STAR
   };
 
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
   state current{NORMAL};
   size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
 
   // Strips buf[start, end), which follows the bytes already scanned.
   simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
@@ -45,16 +84,10 @@ struct json_comment_scanner {
       const uint8_t c = buf[i];
       switch (s) {
       case NORMAL:
-        if (c == '"') {
-          s = IN_STRING;
-        } else if (c == '\\') {
-          s = NORMAL_ESCAPED;
-        } else if (c == '/') {
-          s = SLASH;
-          slash_index = i;
-        }
+        s = normal(buf, i, c);
         break;
       case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
         s = NORMAL;
         break;
       case IN_STRING:
@@ -72,12 +105,9 @@ struct json_comment_scanner {
           buf[slash_index] = ' ';
           buf[i] = ' ';
           s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
-        } else if (c == '"') {
-          s = IN_STRING;
-        } else if (c == '\\') {
-          s = NORMAL_ESCAPED;
         } else {
-          s = NORMAL;
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
         }
         break;
       case LINE_COMMENT:

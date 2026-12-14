@@ -26,21 +26,39 @@ namespace simdjson {
 simdjson_warn_unused error_code minify(const char *buf, size_t len, char *dst, size_t &dst_len) noexcept;
 
 /**
- * Overwrite the comments of a JSON text with spaces, in place, so that the
- * text can be parsed as JSON. It does not parse or validate the text.
+ * Overwrite the comments and the trailing commas of a JSON text (JSONC) with
+ * spaces, in place, so that the text can be parsed as JSON. It does not parse
+ * or validate the text.
  *
  * A line comment runs from // to the end of the line, and a block comment
  * from slash-star to star-slash. Comments are not recognized inside strings.
- * The length of the text does not change, and the line feeds and carriage
- * returns are kept, so that offsets and line numbers stay the same.
+ * A trailing comma is a comma that follows a value and that is followed by
+ * ] or }, with only white space and comments in between: in [1,] or
+ * {"a":1,}, but not in [,] or [1,,]. The length of the text does not
+ * change, and the line feeds and carriage returns are kept, so that offsets
+ * and line numbers stay the same.
  *
  * @param buf the JSON text, modified in place.
  * @param len the length of the JSON text in bytes.
  * @return UNCLOSED_COMMENT if the text ends inside a block comment,
  *         UNCLOSED_STRING if it ends inside a string, SUCCESS otherwise.
- *         On error, the comments before the end of the text are stripped.
+ *         On error, the comments and commas before the end of the text are
+ *         stripped.
  */
 simdjson_warn_unused error_code strip_comments(char *buf, size_t len) noexcept;
+
+/**
+ * Copy a JSON text (JSONC) to dst, with its comments and trailing commas
+ * overwritten with spaces, as strip_comments(char *, size_t) does in place.
+ * This saves copying the text before stripping it.
+ *
+ * @param src the JSON text.
+ * @param dst the output, of len bytes: src itself, or a buffer that does not
+ *        overlap src. No padding is needed.
+ * @param len the length of the JSON text in bytes.
+ * @return as strip_comments(char *, size_t).
+ */
+simdjson_warn_unused error_code strip_comments(const char *src, char *dst, size_t len) noexcept;
 
 } // namespace simdjson
 

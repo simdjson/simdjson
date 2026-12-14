@@ -446,9 +446,10 @@ static uint8_t jump_table[256 * 3] = {
     0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
 };
 
-simdjson_warn_unused error_code implementation::strip_comments(uint8_t *buf, size_t len) const noexcept {
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  if (src != dst && len != 0) { std::memcpy(dst, src, len); }
   stage1::json_comment_scanner scanner{};
-  scanner.scan(buf, 0, len);
+  scanner.scan(dst, 0, len);
   return scanner.finish();
 }
 
