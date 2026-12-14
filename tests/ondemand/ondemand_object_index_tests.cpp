@@ -173,8 +173,9 @@ namespace object_tests {
       // Break after using first value in child object
       {
         auto value = object["object_break"];
-        for (auto [ child_field, error ] : value.get_object()) {
-          ASSERT_SUCCESS(error);
+        for (auto child_field_result : value.get_object()) {
+          ondemand::field child_field;
+          ASSERT_SUCCESS( std::move(child_field_result).get(child_field) );
           ASSERT_EQUAL(child_field.key(), "x");
           uint64_t x;
           ASSERT_SUCCESS( child_field.value().get(x) );
@@ -187,8 +188,9 @@ namespace object_tests {
       // Break without using first value in child object
       {
         auto value = object["object_break_unused"];
-        for (auto [ child_field, error ] : value.get_object()) {
-          ASSERT_SUCCESS(error);
+        for (auto child_field_result : value.get_object()) {
+          ondemand::field child_field;
+          ASSERT_SUCCESS( std::move(child_field_result).get(child_field) );
           ASSERT_EQUAL(child_field.key(), "x");
           break;
         }
@@ -282,8 +284,9 @@ namespace object_tests {
       // Break after using first value in child object
       {
         auto value = doc_result["object_break"];
-        for (auto [ child_field, error ] : value.get_object()) {
-          ASSERT_SUCCESS(error);
+        for (auto child_field_result : value.get_object()) {
+          ondemand::field child_field;
+          ASSERT_SUCCESS( std::move(child_field_result).get(child_field) );
           ASSERT_EQUAL(child_field.key(), "x");
           uint64_t x;
           ASSERT_SUCCESS( child_field.value().get(x) );
@@ -296,8 +299,9 @@ namespace object_tests {
       // Break without using first value in child object
       {
         auto value = doc_result["object_break_unused"];
-        for (auto [ child_field, error ] : value.get_object()) {
-          ASSERT_SUCCESS(error);
+        for (auto child_field_result : value.get_object()) {
+          ondemand::field child_field;
+          ASSERT_SUCCESS( std::move(child_field_result).get(child_field) );
           ASSERT_EQUAL(child_field.key(), "x");
           break;
         }
