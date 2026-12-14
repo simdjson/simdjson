@@ -6,7 +6,7 @@
 
 class RandomUTF8 final {
 public:
-  RandomUTF8(std::random_device &rd, int prob_1byte, int prob_2bytes,
+  RandomUTF8(uint32_t seed, int prob_1byte, int prob_2bytes,
              int prob_3bytes, int prob_4bytes);
 
   std::vector<uint8_t> generate(size_t output_bytes);
@@ -24,9 +24,9 @@ private:
   std::uniform_int_distribution<int> val_3bit{0x00, 0x07}; // 0b11110xxx
 };
 
-RandomUTF8::RandomUTF8(std::random_device &rd, int prob_1byte, int prob_2bytes,
+RandomUTF8::RandomUTF8(uint32_t seed, int prob_1byte, int prob_2bytes,
                        int prob_3bytes, int prob_4bytes)
-    : gen(rd()), bytes_count({double(prob_1byte), double(prob_2bytes),
+    : gen(seed), bytes_count({double(prob_1byte), double(prob_2bytes),
                               double(prob_3bytes), double(prob_4bytes)}) {}
 
 std::vector<uint8_t> RandomUTF8::generate(size_t output_bytes) {
@@ -157,26 +157,27 @@ simdjson_warn_unused bool basic_validate_utf8(const char *buf, size_t len) noexc
 void brute_force_tests() {
   printf("running brute-force UTF-8 tests... ");
   fflush(NULL);
-  std::random_device rd{};
-  RandomUTF8 gen_1_2_3_4(rd, 1, 1, 1, 1);
+  const uint32_t seed = 1234;
+  RandomUTF8 gen_1_2_3_4(seed, 1, 1, 1, 1);
+  std::mt19937 rng(seed);
   size_t total = 1000;
   for (size_t i = 0; i < total; i++) {
 
-    auto UTF8 = gen_1_2_3_4.generate(rand() % 256);
+    auto UTF8 = gen_1_2_3_4.generate(1 + rng() % 256);
     if (!simdjson::validate_utf8((const char *)UTF8.data(), UTF8.size())) {
-      std::cerr << "bug" << std::endl;
+      std::cerr << "bug (seed " << seed << ", iteration " << i << ")" << std::endl;
       abort();
     }
     for (size_t flip = 0; flip < 1000; ++flip) {
       // we are going to hack the string as long as it is UTF-8
-      const int bitflip{1 << (rand() % 8)};
-      UTF8[rand() % UTF8.size()] = uint8_t(bitflip); // we flip exactly one bit
+      const int bitflip{1 << (rng() % 8)};
+      UTF8[rng() % UTF8.size()] ^= uint8_t(bitflip); // we flip exactly one bit
       bool is_ok =
           simdjson::validate_utf8((const char *)UTF8.data(), UTF8.size());
       bool is_ok_basic =
           basic_validate_utf8((const char *)UTF8.data(), UTF8.size());
       if (is_ok != is_ok_basic) {
-        std::cerr << "bug" << std::endl;
+        std::cerr << "bug (seed " << seed << ", iteration " << i << ", flip " << flip << ")" << std::endl;
         abort();
       }
     }
