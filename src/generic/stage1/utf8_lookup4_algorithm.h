@@ -183,18 +183,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!

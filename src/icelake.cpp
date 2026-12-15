@@ -50,12 +50,20 @@ struct utf8_checker {
         prev_input_block(_mm512_setzero_si512()),
         prev_incomplete(_mm512_setzero_si512()) {}
 
+  simdjson_inline void check_ascii_input() {
+    this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+  }
+
   simdjson_inline void check_next_input(const simd::simd8x64<uint8_t>& input) {
-    const __m512i bytes = input.chunks[0];
-    if (simdjson_likely(_mm512_movepi8_mask(bytes) == 0)) {
-      this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+    if (simdjson_likely(_mm512_movepi8_mask(input.chunks[0]) == 0)) {
+      this->check_ascii_input();
       return;
     }
+    this->check_non_ascii_input(input);
+  }
+
+  simdjson_inline void check_non_ascii_input(const simd::simd8x64<uint8_t>& input) {
+    const __m512i bytes = input.chunks[0];
     const simd::simd8<uint8_t> in(bytes);
     const __m512i prev1 = in.prev<1>(this->prev_input_block);
     const __m512i prev2 = in.prev<2>(this->prev_input_block);
@@ -175,6 +183,10 @@ simdjson_inline json_character_block json_character_block::classify(const simd::
 
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
   return input.reduce_or().is_ascii();
+}
+
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b) {
+  return (a.reduce_or() | b.reduce_or()).is_ascii();
 }
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
