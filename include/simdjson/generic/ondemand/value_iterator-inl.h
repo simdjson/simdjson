@@ -236,7 +236,7 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::find_
     logger::log_event(*this, "no match", key, -2);
     // The call to skip_field_value is meant to skip over the value corresponding to the key.
     // After skip_field_value(), we are right before the next comma (',') or the final brace ('}').
-    if ((error = skip_field_value() )) { _json_iter->_depth = 0; return error; }
+    if ((error = skip_field_value() )) { abandon(); return error; }
     // The has_next_field() advances the pointer and check that either ',' or '}' is found.
     // It returns true if ',' is found, false otherwise. If anything other than ',' or '}' is found,
     // then we are in error and we abort.
@@ -361,7 +361,7 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::find_
     logger::log_event(*this, "no match", key, -2);
     // The call to skip_field_value is meant to skip over the value corresponding to the key.
     // After skip_field_value(), we are right before the next comma (',') or the final brace ('}').
-    if ((error = skip_field_value() )) { _json_iter->_depth = 0; return error; }
+    if ((error = skip_field_value() )) { abandon(); return error; }
     // The has_next_field() advances the pointer and check that either ',' or '}' is found.
     // It returns true if ',' is found, false otherwise. If anything other than ',' or '}' is found,
     // then we are in error and we abort.
@@ -402,7 +402,7 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::find_
     logger::log_event(*this, "no match", key, -2);
     // The call to skip_field_value is meant to skip over the value corresponding to the key.
     // After skip_field_value(), we are right before the next comma (',') or the final brace ('}').
-    if ((error = skip_field_value() )) { _json_iter->_depth = 0; return error; }
+    if ((error = skip_field_value() )) { abandon(); return error; }
     // If we reached the end of the key-value pair we started from, then we know
     // that the key is not there so we return false. We are either right before
     // the next comma or the final brace.

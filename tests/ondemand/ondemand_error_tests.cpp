@@ -1,6 +1,8 @@
 #include "simdjson.h"
 #include "test_ondemand.h"
 
+#include <cstring>
+
 using namespace simdjson;
 
 namespace error_tests {
@@ -948,9 +950,41 @@ namespace error_tests {
     TEST_SUCCEED();
   }
 
+  // A misplaced separator where find_field() skips a value is a fatal error,
+  // as everywhere else: the document must not look usable afterwards.
+  bool find_field_skip_error_is_fatal() {
+    TEST_START();
+    const char *inputs[] = {R"({"b":2, "a": , "c":3})", R"({"b":2, "a":] , "c":3})",
+                            R"({"o":{"b":2, "a": , "c":3}})"};
+    for (const char *input : inputs) {
+      for (int mode = 0; mode < 2; mode++) {
+        padded_string json(input, std::strlen(input));
+        ondemand::parser parser;
+        ondemand::document doc;
+        ASSERT_SUCCESS(parser.iterate(json).get(doc));
+        int64_t x;
+        if (input[2] == 'o') {
+          ondemand::object o;
+          ASSERT_SUCCESS(doc["o"].get_object().get(o));
+          ASSERT_ERROR(mode ? o.find_field_unordered("c").get_int64().get(x) : o.find_field("c").get_int64().get(x), TAPE_ERROR);
+        } else {
+          ASSERT_ERROR(mode ? doc.find_field_unordered("c").get_int64().get(x) : doc.find_field("c").get_int64().get(x), TAPE_ERROR);
+        }
+        ASSERT_FALSE(doc.is_alive());
+        doc.rewind();
+        ondemand::object obj;
+        ASSERT_ERROR(doc.get_object().get(obj), TAPE_ERROR);
+        size_t count;
+        ASSERT_ERROR(doc.count_fields().get(count), TAPE_ERROR);
+      }
+    }
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return
            use_after_fatal_error() &&
+           find_field_skip_error_is_fatal() &&
            issue2120() &&
            badbadjson() &&
            badbadjson2() &&
