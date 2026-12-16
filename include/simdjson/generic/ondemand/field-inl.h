@@ -22,8 +22,7 @@ simdjson_inline field::field(raw_json_string key, ondemand::value &&value) noexc
 
 simdjson_inline simdjson_result<field> field::start(value_iterator &parent_iter) noexcept {
   raw_json_string key;
-  SIMDJSON_TRY( parent_iter.field_key().get(key) );
-  SIMDJSON_TRY( parent_iter.field_value() );
+  SIMDJSON_TRY( parent_iter.field_key_and_colon(key) );
   return field::start(parent_iter, key);
 }
 

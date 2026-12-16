@@ -191,6 +191,12 @@ public:
   simdjson_warn_unused simdjson_inline error_code field_value() noexcept;
 
   /**
+   * Get the current field's key and pass the colon after it, as field_key() followed by
+   * field_value() would do.
+   */
+  simdjson_warn_unused simdjson_inline error_code field_key_and_colon(raw_json_string &key) noexcept;
+
+  /**
    * Find the next field with the given key.
    *
    * Assumes you have called next_field() or otherwise matched the previous value.
