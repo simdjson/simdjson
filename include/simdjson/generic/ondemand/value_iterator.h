@@ -50,11 +50,8 @@ public:
    * Optimized for scalars.
    */
   simdjson_warn_unused simdjson_inline error_code skip_child() noexcept;
-  /**
-   * Skips the current child, knowing where it starts: if the iterator is still there, the child
-   * was not read.
-   */
-  simdjson_warn_unused simdjson_inline error_code skip_child(token_position child_start) noexcept;
+  /** Skips the current array element, if it was not fully read. */
+  simdjson_warn_unused simdjson_inline error_code skip_array_child() noexcept;
   /** Skips the value of the current field, if it was not read. */
   simdjson_warn_unused simdjson_inline error_code skip_field_child() noexcept;
   /** Skips the value of a field whose colon was just read. */
@@ -145,6 +142,8 @@ public:
    *        invalidates the document.
    */
   simdjson_warn_unused simdjson_inline simdjson_result<bool> started_object() noexcept;
+  /** Cold path of started_object() when the first token is not a key quote. */
+  simdjson_warn_unused simdjson_result<bool> started_object_slow(uint8_t first) noexcept;
   /**
    * Start an object iteration from the root, after the user has already checked and moved past the {.
    *

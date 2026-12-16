@@ -67,9 +67,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start
   _json_iter->set_start_position(_depth, start_position());
 #endif
   // skip_child() relies on a started object beginning with a key.
-  const uint8_t *first = _json_iter->peek();
-  if (simdjson_likely(*first == '"')) { return true; }
-  if (*first == '}') {
+  const uint8_t first = *_json_iter->peek();
+  if (simdjson_likely(first == '"')) { return true; }
+  return started_object_slow(first);
+}
+
+simdjson_warn_unused simdjson_never_inline simdjson_result<bool> value_iterator::started_object_slow(uint8_t first) noexcept {
+  if (first == '}') {
     logger::log_value(*_json_iter, "empty object");
     _json_iter->return_current_and_advance();
     SIMDJSON_TRY(end_container());
@@ -960,16 +964,14 @@ simdjson_inline simdjson_result<bool> value_iterator::is_root_null(bool check_tr
   return result;
 }
 
-simdjson_warn_unused simdjson_inline error_code value_iterator::skip_child(token_position child_start) noexcept {
-  if (_json_iter->depth() <= depth()) { return SUCCESS; }
-  if (_json_iter->position() == child_start) { return _json_iter->skip_value(depth()); }
-  return _json_iter->skip_partial(depth());
+simdjson_warn_unused simdjson_inline error_code value_iterator::skip_array_child() noexcept {
+  if (simdjson_likely(_json_iter->depth() <= depth())) { return SUCCESS; }
+  return _json_iter->skip_array_child(depth());
 }
 
 simdjson_warn_unused simdjson_inline error_code value_iterator::skip_field_child() noexcept {
-  if (_json_iter->depth() <= depth()) { return SUCCESS; }
-  if (_json_iter->depth() == depth() + 1 && *_json_iter->peek(-1) == ':') { return _json_iter->skip_value(depth()); }
-  return _json_iter->skip_partial(depth());
+  if (simdjson_likely(_json_iter->depth() <= depth())) { return SUCCESS; }
+  return _json_iter->skip_field_child(depth());
 }
 
 simdjson_warn_unused simdjson_inline error_code value_iterator::skip_field_value() noexcept {

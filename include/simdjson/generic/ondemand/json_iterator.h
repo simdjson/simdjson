@@ -83,6 +83,10 @@ public:
    * start of the child.
    */
   simdjson_warn_unused simdjson_inline error_code skip_partial(depth_t parent_depth) noexcept;
+  /** Skips an unread or partially-read field value when depth() > parent_depth. */
+  simdjson_warn_unused error_code skip_field_child(depth_t parent_depth) noexcept;
+  /** Skips an unread or partially-read array element when depth() > parent_depth. */
+  simdjson_warn_unused error_code skip_array_child(depth_t parent_depth) noexcept;
   /** Skips the tokens of a container that was entered until the depth returns to parent_depth. */
   simdjson_warn_unused simdjson_inline error_code skip_rest(depth_t parent_depth) noexcept;
   /** Tells whether the token just consumed cannot follow the token before it. */

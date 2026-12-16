@@ -332,6 +332,30 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::skip_partial(dept
   }
 }
 
+simdjson_warn_unused simdjson_never_inline error_code json_iterator::skip_field_child(depth_t parent_depth) noexcept {
+  if (_depth == parent_depth + 1 && *peek(-1) == ':') { return skip_value(parent_depth); }
+  return skip_partial(parent_depth);
+}
+
+simdjson_warn_unused simdjson_never_inline error_code json_iterator::skip_array_child(depth_t parent_depth) noexcept {
+  if (_depth == parent_depth + 1) {
+    const uint8_t before = *peek(-1);
+    if (before == '[') { return skip_value(parent_depth); }
+    if (before == ',') {
+      // After a comma at depth parent_depth + 1, we are either at an unread array element
+      // or at the next key of a partially-read inner object (if the caller advanced its
+      // object_iterator past the comma without reading the key). Only the latter has a
+      // string followed by a colon inside an object.
+      if (token.position() + 1 < end_position() && *peek() == '"' && *peek(1) == ':' &&
+          string_is_key(token.buf, token.position() + 1, _root, end_position())) {
+        return skip_partial(parent_depth);
+      }
+      return skip_value(parent_depth);
+    }
+  }
+  return skip_partial(parent_depth);
+}
+
 SIMDJSON_POP_DISABLE_WARNINGS
 
 // Tells whether a backslash occurs in the len bytes at src. The kernels with vector
