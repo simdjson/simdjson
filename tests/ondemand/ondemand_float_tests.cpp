@@ -7,9 +7,8 @@
 #include "test_ondemand.h"
 
 // Reference conversions go through strtof() in the C locale, following what
-// fast_float does in its own test suite (fast_float/tests/*.cpp) and what
-// tests/dom/numberparsingcheck.cpp already does for binary64: a plain strtof()
-// picks up the ambient locale, so it may not even accept '.' as the decimal
+// fast_float does in its own test suite (fast_float/tests/*.cpp): a plain
+// strtof() picks up the ambient locale, so it may not even accept '.' as the decimal
 // separator, and Visual Studio spells the locale-aware entry point differently.
 #if defined(__CYGWIN__) || defined(__MINGW32__) || defined(__MINGW64__) ||     \
     defined(sun) || defined(__sun)
