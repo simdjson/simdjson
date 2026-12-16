@@ -48,6 +48,10 @@ private:
   };
   template <bool copy>
   static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
   static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
                            uint8_t *&pending_slash, uint8_t *&pending_comma,
                            const uint8_t *text, const uint8_t *before) noexcept;
@@ -269,47 +273,51 @@ simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_b
   return end;
 }
 
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
 template <bool copy>
 simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
   json_escape_scanner escapes{};
   state s = json_comment_scanner::NORMAL;
   uint8_t *pending_slash = nullptr;
   uint8_t *pending_comma = nullptr;
-  // Strips the block at in_block into out, which is in_block or does not
-  // overlap it. The text before out is [dst, before).
-  const auto strip_one = [&](const uint8_t *in_block, uint8_t *out, const uint8_t *before) {
-    const simd::simd8x64<uint8_t> in(in_block);
-    escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
-    masks m;
-    m.escaped = escapes.next(in.eq('\\')).escaped;
-    const uint64_t escape_out = escapes.next_is_escaped;
-    m.quote = in.eq('"') & ~m.escaped;
-    m.slash = in.eq('/');
-    m.comma = in.eq(',') & ~m.escaped;
-    m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
-    m.space = in.lteq(' ');
-    if (copy) { in.store(out); }
-    if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
-      const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
-      const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
-      if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
-        s = state(int(in_string >> 63) * 2 + int(escape_out));
-        find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, dst, before);
-        return;
-      }
-    }
-    s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, dst, before);
-  };
   size_t i = 0;
   for (; i + 64 <= len; i += 64) {
-    strip_one(src + i, dst + i, dst + i);
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
   }
   if (i < len) {
     // The spaces after the text do not change the result.
     uint8_t block[64];
     std::memset(block, ' ', 64);
     std::memcpy(block, src + i, len - i);
-    strip_one(block, block, dst + i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
     std::memcpy(dst + i, block, len - i);
   }
   switch (s) {
