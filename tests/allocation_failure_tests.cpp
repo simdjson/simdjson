@@ -6,6 +6,7 @@
 #include "test_macros.h"
 #include "test_main.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <iostream>
 #include <new>
@@ -229,6 +230,42 @@ bool dom_depth_failure() {
   TEST_SUCCEED();
 }
 
+bool write_file(const char *path, const std::string &content) {
+  std::FILE *fp = std::fopen(path, "wb");
+  if (fp == nullptr) { return false; }
+  const bool ok = std::fwrite(content.data(), 1, content.size(), fp) == content.size();
+  return std::fclose(fp) == 0 && ok;
+}
+
+// A failed load() leaves the parser without a file buffer: the next load()
+// must allocate one, even for a file that fit in the previous buffer.
+bool dom_load_failure() {
+  TEST_START();
+  const char *small_path = "allocation_failure_tests_small.json";
+  const char *large_path = "allocation_failure_tests_large.json";
+  const std::string large = std::string(5000, ' ') + "[1,2,3]";
+  ASSERT_TRUE( write_file(small_path, "[1,2,3]") );
+  ASSERT_TRUE( write_file(large_path, large) );
+  dom::parser parser;
+  dom::array array;
+  ASSERT_SUCCESS( parser.load(small_path).get_array().get(array) );
+  // The file buffer is allocated by inline header code, so the injection
+  // fires even when simdjson is a DLL.
+  const size_t before = injected;
+  fail_size = large.size() + SIMDJSON_PADDING;
+  const error_code err = parser.load(large_path).error();
+  fail_size = 0;
+  ASSERT_EQUAL( injected, before + 1 );
+  ASSERT_ERROR( err, MEMALLOC );
+  ASSERT_SUCCESS( parser.load(small_path).get_array().get(array) );
+  ASSERT_EQUAL( array.size(), 3 );
+  ASSERT_SUCCESS( parser.load(large_path).get_array().get(array) );
+  ASSERT_EQUAL( array.size(), 3 );
+  std::remove(small_path);
+  std::remove(large_path);
+  TEST_SUCCEED();
+}
+
 #if __cpp_exceptions
 // A string with no spare capacity, so that padding it must allocate.
 std::string tight_json() {
@@ -297,7 +334,8 @@ bool run() {
          ondemand_fresh_parser_failure() &&
          ondemand_depth_failure() &&
          dom_structural_indexes_failure() &&
-         dom_depth_failure();
+         dom_depth_failure() &&
+         dom_load_failure();
 }
 
 } // namespace allocation_failure_tests
