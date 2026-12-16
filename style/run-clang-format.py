@@ -1,5 +1,5 @@
-#!/usr/bin/env python
-"""A wrapper script around clang-format, suitable for linting multiple files
+#!/usr/bin/env python3
+__doc__="""A wrapper script around clang-format, suitable for linting multiple files
 and to use for continuous integration.
 
 This is an alternative API for the clang-format command line.
@@ -8,13 +8,9 @@ A diff output is produced and a sensible exit code is returned.
 
 """
 
-from __future__ import print_function, unicode_literals
-
 import argparse
-import codecs
 import difflib
 import fnmatch
-import io
 import multiprocessing
 import os
 import signal
@@ -23,6 +19,10 @@ import sys
 import traceback
 
 from functools import partial
+
+if sys.version_info < (3, 6):
+    print('Need Python 3.6 or Better.')
+
 
 DEFAULT_EXTENSIONS = 'c,h,C,H,cpp,hpp,cc,hh,c++,h++,cxx,hxx'
 
@@ -65,16 +65,6 @@ def list_files(files, recursive=False, extensions=None, exclude=None):
     return out
 
 
-def make_diff(file, original, reformatted):
-    return list(
-        difflib.unified_diff(
-            original,
-            reformatted,
-            fromfile='{}\t(original)'.format(file),
-            tofile='{}\t(reformatted)'.format(file),
-            n=3))
-
-
 class DiffError(Exception):
     def __init__(self, message, errs=None):
         super(DiffError, self).__init__(message)
@@ -90,21 +80,19 @@ class UnexpectedError(Exception):
 
 def run_clang_format_diff_wrapper(args, file):
     try:
-        ret = run_clang_format_diff(args, file)
-        return ret
-    except DiffError:
-        raise
+        return run_clang_format_diff(args, file)
+    except DiffError as d:
+        raise DiffError(*d.args)  # unpack all its arguments
     except Exception as e:
-        raise UnexpectedError('{}: {}: {}'.format(file, e.__class__.__name__,
-                                                  e), e)
+        raise UnexpectedError(f'{file}: {e.__class__.__name__}: {e}', e)
 
 
 def run_clang_format_diff(args, file):
     try:
-        with io.open(file, 'r', encoding='utf-8') as f:
+        with open(file, 'r', encoding='utf-8') as f:
             original = f.readlines()
     except IOError as exc:
-        raise DiffError(str(exc))
+        raise DiffError(*exc.args)  # get all IOError argument to DiffError
     invocation = [args.clang_format_executable, file]
 
     # Use of utf-8 to decode the process output.
@@ -125,53 +113,35 @@ def run_clang_format_diff(args, file):
     #   > -- http://clang.llvm.org/docs/InternalsManual.html#internals-diag-translation
     #
     # It's not pretty, due to Python 2 & 3 compatibility.
-    encoding_py3 = {}
-    if sys.version_info[0] >= 3:
-        encoding_py3['encoding'] = 'utf-8'
 
     try:
-        proc = subprocess.Popen(
-            invocation,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            universal_newlines=True,
-            **encoding_py3)
+        proc = subprocess.Popen(invocation,
+                                stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, universal_newlines=True,
+                                encoding='utf-8')
     except OSError as exc:
-        raise DiffError(str(exc))
+        raise DiffError(*exc.args)  # get all OSError argument to DiffError
+    # hopefully the stderr pipe won't get full and block the process
     proc_stdout = proc.stdout
     proc_stderr = proc.stderr
-    if sys.version_info[0] < 3:
-        # make the pipes compatible with Python 3,
-        # reading lines should output unicode
-        encoding = 'utf-8'
-        proc_stdout = codecs.getreader(encoding)(proc_stdout)
-        proc_stderr = codecs.getreader(encoding)(proc_stderr)
-    # hopefully the stderr pipe won't get full and block the process
-    outs = list(proc_stdout.readlines())
-    errs = list(proc_stderr.readlines())
+    # just in case Return None
+    outs = proc_stdout.readlines() if proc_stdout else []
+    errs = proc_stderr.readlines() if proc_stderr else []
     proc.wait()
     if proc.returncode:
-        raise DiffError("clang-format exited with status {}: '{}'".format(
-            proc.returncode, file), errs)
-    return make_diff(file, original, outs), errs
-
-
-def bold_red(s):
-    return '\x1b[1m\x1b[31m' + s + '\x1b[0m'
+        message = f"clang-format exited with status {proc.returncode}: '{file}'"
+        raise DiffError(message, errs)
+    # already in difflib.unified_diff. ``n`` is default to 3
+    return list(difflib.unified_diff(
+        original, outs, fromfile=f'{file}\t(original)',
+        tofile=f'{file}\t(reformatted)')), errs
 
 
 def colorize(diff_lines):
-    def bold(s):
-        return '\x1b[1m' + s + '\x1b[0m'
-
-    def cyan(s):
-        return '\x1b[36m' + s + '\x1b[0m'
-
-    def green(s):
-        return '\x1b[32m' + s + '\x1b[0m'
-
-    def red(s):
-        return '\x1b[31m' + s + '\x1b[0m'
+    bold = lambda s: f'\x1b[1m{s}\x1b[0m'
+    cyan = lambda s: f'\x1b[36m{s}\x1b[0m'
+    green = lambda s: f'\x1b[32m{s}\x1b[0m'
+    red = lambda s: f'\x1b[31m{s}\x1b[0m'
 
     for line in diff_lines:
         if line[:4] in ['--- ', '+++ ']:
@@ -186,124 +156,96 @@ def colorize(diff_lines):
             yield line
 
 
-def print_diff(diff_lines, use_color):
-    if use_color:
-        diff_lines = colorize(diff_lines)
-    if sys.version_info[0] < 3:
-        sys.stdout.writelines((l.encode('utf-8') for l in diff_lines))
-    else:
-        sys.stdout.writelines(diff_lines)
-
-
 def print_trouble(prog, message, use_colors):
     error_text = 'error:'
     if use_colors:
-        error_text = bold_red(error_text)
+        error_text = f'\x1b[1m\x1b[31m{error_text}\x1b[0m'  # Bold Red
     print("{}: {} {}".format(prog, error_text, message), file=sys.stderr)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        '--clang-format-executable',
-        metavar='EXECUTABLE',
-        help='path to the clang-format executable',
-        default='clang-format')
-    parser.add_argument(
-        '--extensions',
-        help='comma separated list of file extensions (default: {})'.format(
-            DEFAULT_EXTENSIONS),
-        default=DEFAULT_EXTENSIONS)
-    parser.add_argument(
-        '-r',
-        '--recursive',
-        action='store_true',
-        help='run recursively over directories')
+    ## Format executable
+    parser.add_argument('--clang-format-executable',
+                        metavar='EXECUTABLE', default='clang-format',
+                        help='path to the clang-format executable')
+    ## File Extensions
+    parser.add_argument('--extensions', default=DEFAULT_EXTENSIONS,
+                        help=f'comma separated list of file extensions'
+                             f' (default: {DEFAULT_EXTENSIONS})')
+    ## Recision
+    parser.add_argument('-r', '--recursive',
+                        action='store_true',
+                        help='run recursively over directories')
+    ## Files
     parser.add_argument('files', metavar='file', nargs='+')
-    parser.add_argument(
-        '-q',
-        '--quiet',
-        action='store_true')
-    parser.add_argument(
-        '-j',
-        metavar='N',
-        type=int,
-        default=0,
-        help='run N clang-format jobs in parallel'
-        ' (default number of cpus + 1)')
-    parser.add_argument(
-        '--color',
-        default='auto',
-        choices=['auto', 'always', 'never'],
-        help='show colored diff (default: auto)')
-    parser.add_argument(
-        '-e',
-        '--exclude',
-        metavar='PATTERN',
-        action='append',
-        default=[],
-        help='exclude paths matching the given glob-like pattern(s)'
-        ' from recursive search')
+    ## Quiet
+    parser.add_argument('-q', '--quiet',action='store_true')
+    ## Number Jobs (or workers :])
+    parser.add_argument('-j',
+                        metavar='N', type=int, default=0,
+                        help='run N clang-format jobs in parallel'
+                             ' (default number of cpus)')
+    ## Color Choice
+    parser.add_argument('--color',
+                        default='auto', choices=['auto', 'always', 'never'],
+                        help='show colored diff (default: auto)')
+    ## Exclude Pattern
+    parser.add_argument('-e', '--exclude',
+                        metavar='PATTERN', action='append', default=[],
+                        help='exclude paths matching the given glob-like'
+                             ' pattern(s) from recursive search')
 
     args = parser.parse_args()
 
     # use default signal handling, like diff return SIGINT value on ^C
     # https://bugs.python.org/issue14229#msg156446
     signal.signal(signal.SIGINT, signal.SIG_DFL)
-    try:
-        signal.SIGPIPE
-    except AttributeError:
+    if hasattr(signal, "SIGPIPE"):
         # compatibility, SIGPIPE does not exist on Windows
-        pass
-    else:
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
-    colored_stdout = False
-    colored_stderr = False
-    if args.color == 'always':
-        colored_stdout = True
-        colored_stderr = True
-    elif args.color == 'auto':
-        colored_stdout = sys.stdout.isatty()
-        colored_stderr = sys.stderr.isatty()
+    if args.color == 'auto':  # Default
+        is_output_colored = sys.stderr.isatty()
+    elif args.color == 'always':
+        is_output_colored = True
+    else:  #  args.color == 'never':
+        is_output_colored = False
 
-    retcode = ExitStatus.SUCCESS
-    files = list_files(
-        args.files,
-        recursive=args.recursive,
-        exclude=args.exclude,
-        extensions=args.extensions.split(','))
+    return_code = ExitStatus.SUCCESS
+    files = list_files(args.files,
+                       recursive=args.recursive, exclude=args.exclude,
+                       extensions=args.extensions.split(','))
 
     if not files:
-        return
+        return None
 
-    njobs = args.j
-    if njobs == 0:
-        njobs = multiprocessing.cpu_count() + 1
-    njobs = min(len(files), njobs)
+    # make sure minimal is 1 and maximal is same number of logic CPU
+    num_jobs = max(1, min(args.j, multiprocessing.cpu_count()))
 
-    if njobs == 1:
+    if num_jobs == 1:
         # execute directly instead of in a pool,
         # less overhead, simpler stacktraces
         it = (run_clang_format_diff_wrapper(args, file) for file in files)
         pool = None
     else:
-        pool = multiprocessing.Pool(njobs)
-        it = pool.imap_unordered(
-            partial(run_clang_format_diff_wrapper, args), files)
+        pool = multiprocessing.Pool(num_jobs)
+        it = pool.imap_unordered(partial(run_clang_format_diff_wrapper, args),
+                                 files)
     while True:
         try:
             outs, errs = next(it)
         except StopIteration:
             break
         except DiffError as e:
-            print_trouble(parser.prog, str(e), use_colors=colored_stderr)
-            retcode = ExitStatus.TROUBLE
-            sys.stderr.writelines(e.errs)
+            print_trouble(parser.prog, str(e), use_colors=is_output_colored)
+            return_code = ExitStatus.TROUBLE
+            # unpack and make sure newline between errors
+            print(*e.errs, sep="\n", file=sys.stderr)
         except UnexpectedError as e:
-            print_trouble(parser.prog, str(e), use_colors=colored_stderr)
-            sys.stderr.write(e.formatted_traceback)
-            retcode = ExitStatus.TROUBLE
+            print_trouble(parser.prog, str(e), use_colors=is_output_colored)
+            print(e.formatted_traceback, file=sys.stderr)
+            return_code = ExitStatus.TROUBLE
             # stop at the first unexpected error,
             # something could be very wrong,
             # don't process all files unnecessarily
@@ -311,16 +253,19 @@ def main():
                 pool.terminate()
             break
         else:
-            sys.stderr.writelines(errs)
-            if outs == []:
+            # unpack and make sure newline between errors
+            print(*errs, sep="\n", file=sys.stderr)
+            if not outs:  # empty list is Falsy value :]
                 continue
             if not args.quiet:
-                print_diff(outs, use_color=colored_stdout)
-            if retcode == ExitStatus.SUCCESS:
-                retcode = ExitStatus.DIFF
-    return retcode
+                diff_lines = colorize(outs) if is_output_colored else outs
+                print(*diff_lines, sep="")  # unpack all lines of diff
+            if return_code == ExitStatus.SUCCESS:
+                return_code = ExitStatus.DIFF
+    return return_code
 
 
 if __name__ == '__main__':
-    #sys.exit(main())
-    main() # we don't want a hard failure on a style check.
+    error_code = main()
+    if error_code:  # show error code Only if it fails
+        exit(error_code)
