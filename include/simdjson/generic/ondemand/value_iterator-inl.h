@@ -458,12 +458,13 @@ simdjson_warn_unused simdjson_inline error_code value_iterator::field_key_and_co
   assert_at_next();
 
   // Advance once in the common case. field_key() and field_value() report the errors.
-  const uint8_t *k = _json_iter->peek();
-  if (simdjson_likely(*k == '"'
 #ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
-      && !_json_iter->allow_incomplete_json()
+  const bool complete = !_json_iter->allow_incomplete_json();
+#else
+  constexpr bool complete = true;
 #endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
-      && *_json_iter->peek(1) == ':')) {
+  const uint8_t *k = _json_iter->peek();
+  if (simdjson_likely(complete && *k == '"' && *_json_iter->peek(1) == ':')) {
     key = raw_json_string(k+1);
     _json_iter->token.set_position(_json_iter->position() + 2);
     _json_iter->descend_to(depth()+1);
