@@ -1670,6 +1670,13 @@ void f() {
 }
 ```
 
+The field names given to `extract_into` are the JSON keys of the members, after
+applying `rename`, `rename_all` and `alias` (see
+[Customizing (de)serialization with annotations](#customizing-deserialization-with-annotations)).
+A requested name that matches no member is a compile-time error. A requested
+member whose JSON key is missing from the document still fails with
+`NO_SUCH_FIELD`, unless the member is optional.
+
 
 
 #### Special cases

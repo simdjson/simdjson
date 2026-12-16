@@ -42,6 +42,8 @@
 #include <string_view>
 #include <vector>
 
+#include "simdjson/constevalutil.h"
+
 namespace simdjson {
 
 // Structural compile-time string -- char array avoids the pointer-based
@@ -324,6 +326,38 @@ consteval std::vector<std::string_view> json_key_names(std::meta::info entity) {
     }
   }
   return names;
+}
+
+// The JSON key accepted by data member or enumerator `entity` (its JSON key
+// after rename / rename_all, followed by its aliases) that is one of Requested,
+// or nullptr when none of Requested is accepted by it.
+template <constevalutil::fixed_string... Requested>
+consteval const char *requested_json_key(std::meta::info entity) {
+  for (std::string_view name : json_key_names(entity)) {
+    if (((name == Requested.view()) || ...)) {
+      return std::define_static_string(name);
+    }
+  }
+  return nullptr;
+}
+
+// True when each of Requested is the JSON key (after rename / rename_all) or an
+// alias of a data member of `type` that the caller can use: public, and also
+// non-const when `requires_mutable` is true.
+template <constevalutil::fixed_string... Requested>
+consteval bool requested_json_keys_match_members(std::meta::info type, bool requires_mutable) {
+  std::vector<std::string_view> accepted;
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
+    if (!std::meta::is_public(mem) || (requires_mutable && std::meta::is_const(mem))) { continue; }
+    for (std::string_view name : json_key_names(mem)) { accepted.push_back(name); }
+  }
+  std::string_view requested[] = {Requested.view()...};
+  for (std::string_view name : requested) {
+    bool found = false;
+    for (std::string_view key : accepted) { found = found || (key == name); }
+    if (!found) { return false; }
+  }
+  return true;
 }
 
 #if !defined(__cpp_exceptions)

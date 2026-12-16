@@ -147,4 +147,15 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure|flatten_requires_a_member_deserialized_member_by_member")
+
+  # A field name that matches no member of the structure (after rename and
+  # alias) must fail to compile instead of being silently skipped.
+  add_dual_compile_test(extract_into_unknown_field)
+  set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into: a requested field name does not match any member")
+  add_dual_compile_test(extract_from_unknown_field)
+  set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_from: a requested field name does not match any member")
 endif()

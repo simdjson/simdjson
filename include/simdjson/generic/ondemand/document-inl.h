@@ -633,20 +633,21 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
-  // Helper to check if a field name matches any of the requested fields
-  auto should_extract = [](std::string_view field_name) constexpr -> bool {
-    return ((FieldNames.view() == field_name) || ...);
-  };
+  static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
+                "extract_into: a requested field name does not match any member of T (after rename and alias)");
 
   // Iterate through all members of T using reflection
   template for (constexpr auto mem : std::define_static_array(
       std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
 
     if constexpr (!std::meta::is_const(mem) && std::meta::is_public(mem)) {
-      constexpr std::string_view key = std::define_static_string(std::meta::identifier_of(mem));
+      // The requested JSON key (the member's JSON key after rename / rename_all,
+      // or one of its aliases) accepted by this member, or nullptr when none is.
+      constexpr const char *requested_key = simdjson::detail::requested_json_key<FieldNames...>(mem);
 
       // Only extract this field if it's in our list of requested fields
-      if constexpr (should_extract(key)) {
+      if constexpr (requested_key != nullptr) {
+        constexpr std::string_view key{requested_key};
         // Try to find and extract the field
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, it's ok if they're missing
