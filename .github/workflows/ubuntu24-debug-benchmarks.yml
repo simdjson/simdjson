@@ -1,0 +1,52 @@
+name: Ubuntu 24.04 CI (GCC 13) Debug Benchmarks
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+# A new push to a pull request cancels its previous run. Other runs (pushes to
+# master, schedules) get a group of their own and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+# Checks that the benchmarks run with the development checks on. Each benchmark
+# runs for a single iteration: the timings are meaningless.
+jobs:
+  ubuntu-build:
+    if: >-
+      ! contains(toJSON(github.event.commits.*.message), '[skip ci]') &&
+      ! contains(toJSON(github.event.commits.*.message), '[skip github]')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      BENCHMARKS: >-
+        bench_ondemand bench_ondemand_walk bench_dom_api bench_parse_call
+        bench_small_documents bench_array_iteration bench_number_serialization
+        bench_builder_arrays bench_from bench_vector_deserialize
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/cache@v5
+        with:
+          path: dependencies/.cache
+          key: ${{ hashFiles('dependencies/CMakeLists.txt') }}
+      - name: Build
+        run: |
+          cmake -DCMAKE_BUILD_TYPE=Debug -DSIMDJSON_COMPETITION=OFF -DSIMDJSON_DEVELOPER_MODE=ON -B build &&
+          cmake --build build -j4 --target $BENCHMARKS
+      - name: Run each benchmark once
+        shell: bash
+        run: |
+          for b in $BENCHMARKS; do
+            echo "::group::$b"
+            build/benchmark/$b --benchmark_dry_run=true 2>&1 | tee output.txt
+            echo "::endgroup::"
+            # A benchmark that reports an error still exits with 0.
+            if grep -q "ERROR OCCURRED" output.txt; then
+              echo "::error::$b reported an error"
+              exit 1
+            fi
+          done

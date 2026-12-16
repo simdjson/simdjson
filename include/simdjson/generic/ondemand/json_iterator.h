@@ -342,6 +342,9 @@ public:
 #if SIMDJSON_DEVELOPMENT_CHECKS
   simdjson_inline token_position start_position(depth_t depth) const noexcept;
   simdjson_inline void set_start_position(depth_t depth, token_position position) noexcept;
+  /** Whether the string at this position was read since string_buf was last reused from its beginning. */
+  simdjson_inline bool is_string_read(token_position position) const noexcept;
+  simdjson_inline void set_string_read(token_position position) noexcept;
 #endif
 
   /* Useful for debugging and logging purposes. */
