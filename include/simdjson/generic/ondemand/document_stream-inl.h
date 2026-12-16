@@ -413,6 +413,9 @@ inline void document_stream::next_document() noexcept {
       skip_to_delimiter(delimiter)) {
     doc.iter._depth = 1;
     doc.iter._string_buf_loc = parser->string_buf.get();
+#if SIMDJSON_DEVELOPMENT_CHECKS
+    parser->start_string_pass();
+#endif
     doc.iter._root = doc.iter.position();
     return;
   }
@@ -428,6 +431,9 @@ inline void document_stream::next_document() noexcept {
   }
   // Resets the string buffer at the beginning, thus invalidating the strings.
   doc.iter._string_buf_loc = parser->string_buf.get();
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  parser->start_string_pass();
+#endif
   doc.iter._root = doc.iter.position();
 }
 

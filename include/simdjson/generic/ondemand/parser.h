@@ -461,6 +461,8 @@ public:
    * string buffer.
    */
   bool string_buffer_overflow(const uint8_t *string_buf_loc) const noexcept;
+  /** Forget which strings were read: string_buf is reused from its beginning. */
+  void start_string_pass() noexcept;
 #endif
 
   /**
@@ -515,6 +517,11 @@ private:
 
 #if SIMDJSON_DEVELOPMENT_CHECKS
   std::unique_ptr<token_position[]> start_positions{};
+  // For each structural index, the string_buf pass during which the string there was last read.
+  std::unique_ptr<uint32_t[]> string_reads{};
+  size_t string_reads_size{0};
+  // The current pass: incremented each time string_buf is reused from its beginning.
+  uint32_t string_pass{1};
 #endif
 
   friend class json_iterator;

@@ -38,6 +38,10 @@ simdjson_warn_unused simdjson_inline error_code parser::allocate(size_t new_capa
 #if SIMDJSON_DEVELOPMENT_CHECKS
   std::unique_ptr<token_position[]> new_start_positions(new (std::nothrow) token_position[new_max_depth]);
   if (!new_start_positions) { return MEMALLOC; }
+  // There is at most one structural index per byte.
+  const size_t new_string_reads_size = new_capacity + 1;
+  std::unique_ptr<uint32_t[]> new_string_reads(new (std::nothrow) uint32_t[new_string_reads_size]());
+  if (!new_string_reads) { return MEMALLOC; }
 #endif
   if (!implementation) {
     error_code err = simdjson::get_active_implementation()->create_dom_parser_implementation(0, new_max_depth, implementation);
@@ -52,6 +56,9 @@ simdjson_warn_unused simdjson_inline error_code parser::allocate(size_t new_capa
   string_buf = std::move(new_string_buf);
 #if SIMDJSON_DEVELOPMENT_CHECKS
   start_positions = std::move(new_start_positions);
+  string_reads = std::move(new_string_reads);
+  string_reads_size = new_string_reads_size;
+  string_pass = 1;
 #endif
   _capacity = new_capacity;
   _max_depth = new_max_depth;
@@ -60,6 +67,15 @@ simdjson_warn_unused simdjson_inline error_code parser::allocate(size_t new_capa
 #if SIMDJSON_DEVELOPMENT_CHECKS
 simdjson_inline simdjson_warn_unused bool parser::string_buffer_overflow(const uint8_t *string_buf_loc) const noexcept {
   return (string_buf_loc < string_buf.get()) || (size_t(string_buf_loc - string_buf.get()) >= capacity());
+}
+
+simdjson_inline void parser::start_string_pass() noexcept {
+  string_pass++;
+  if (string_pass == 0) {
+    // The counter wrapped around: the old marks could be mistaken for new ones.
+    std::memset(string_reads.get(), 0, string_reads_size * sizeof(uint32_t));
+    string_pass = 1;
+  }
 }
 #endif
 

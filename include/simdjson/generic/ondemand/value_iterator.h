@@ -462,6 +462,13 @@ protected:
   simdjson_warn_unused simdjson_inline error_code incorrect_type_error(const char *message) const noexcept;
 
   simdjson_inline bool is_at_start() const noexcept;
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  /**
+   * Returns OUT_OF_ORDER_ITERATION if the string was already read: a second read could
+   * overflow the string buffer. Otherwise, records that the string is being read.
+   */
+  simdjson_warn_unused simdjson_inline error_code check_string_read() noexcept;
+#endif
   /**
    * is_at_iterator_start() returns true on an array or object after it has just been
    * created, whether the instance is empty or not.
