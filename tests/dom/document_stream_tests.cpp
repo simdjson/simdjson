@@ -219,6 +219,47 @@ namespace document_stream_tests {
     simdjson::get_active_implementation() = active;
     return true;
   }
+  bool scalar_followed_by_string_is_one_document() {
+    std::cout << "Running " << __func__ << std::endl;
+    // A document separator is white space, a comma or an RS, so `1"a"` is the
+    // single invalid document `1"a"` and not the two documents `1` and `"a"`.
+    // The fallback stops a scalar run at a quote and at an RS so that an
+    // unclosed string still reaches its string validator, and it used to index
+    // that byte as the start of a new token, which turned one invalid document
+    // into two valid ones. The fallback has its own stage 1, so we check every
+    // implementation that the system supports.
+    const std::string documents[] = {"1\"a\"", "1\"a\" ", "1\"a\"2", "1\x1e", "0\x1e "};
+    const simdjson::stream_format formats[] = {
+        simdjson::stream_format::whitespace_delimited,
+        simdjson::stream_format::newline_delimited,
+        simdjson::stream_format::comma_delimited};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const std::string &document : documents) {
+        const simdjson::padded_string input(document);
+        for (const simdjson::stream_format format : formats) {
+          simdjson::dom::parser parser;
+          simdjson::dom::document_stream stream;
+          ASSERT_SUCCESS(parser.parse_many(input, 1000000, format).get(stream));
+          size_t count = 0;
+          simdjson::error_code error = simdjson::SUCCESS;
+          for (auto i = stream.begin(); i != stream.end(); ++i) {
+            simdjson::dom::element value;
+            error = (*i).get(value);
+            if (error) { break; }
+            count++;
+          }
+          ASSERT_EQUAL(count, 0);
+          ASSERT_ERROR(error, simdjson::NUMBER_ERROR);
+        }
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
   bool white_space_before_document_cut_by_comma_delimited_batch() {
     std::cout << "Running " << __func__ << std::endl;
     std::string quoted = "\"";
@@ -2714,6 +2755,7 @@ namespace document_stream_tests {
            stress_data_race_with_error() &&
            whitespace_only_middle_batch() &&
            white_space_before_string_cut_by_batch() &&
+           scalar_followed_by_string_is_one_document() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&

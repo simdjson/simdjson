@@ -222,19 +222,36 @@ simdjson_inline bool validate_string() {
 //
 simdjson_warn_unused simdjson_inline error_code scan() {
   bool unclosed_string = false;
+  // Whether the previous character ends a token (an operator, white space or
+  // a quote): the start of the buffer counts as one. A scalar character, and
+  // the quote that opens a string, start a token only in that position, which
+  // is the rule the SIMD kernels apply (see json_scanner.h). Without it,
+  // `1"a"` would be indexed here as the two tokens `1` and `"a"`, so
+  // parse_many() and iterate_many() would report two documents where the SIMD
+  // kernels report NUMBER_ERROR for the single invalid document `1"a"`.
+  bool follows_token_end = true;
   for (;idx<len;idx++) {
     do {
       if (!char_is_space(buf[idx])) { break; }
       idx++;
+      follows_token_end = true;
     } while (idx < len);
     if (idx >= len) { break; }
     // String
     if (buf[idx] == '"') {
+      uint32_t *const before_string = next_structural_index;
       add_structural();
       if (validate_string()) { unclosed_string = true; break; }
+      // A string that does not close keeps its index even when it follows a
+      // scalar: the truncation code below drops the batch's unclosed string by
+      // that index. (json_structural_indexer.h has no index to drop there and
+      // recovers the quote in drop_json_sequence_unclosed_string.)
+      if (!follows_token_end) { next_structural_index = before_string; }
+      follows_token_end = true;
     // Operator
     } else if (char_is_operator(buf[idx])) {
       add_structural();
+      follows_token_end = true;
     // Primitive or invalid character (invalid characters will be checked in stage 2)
     } else {
       // Anything else, add the structural and go until we find the next one.
@@ -243,11 +260,12 @@ simdjson_warn_unused simdjson_inline error_code scan() {
       // rather than being absorbed into a single primitive run, and on '"'
       // so that an unclosed string still reaches validate_string(). Neither
       // can occur inside a valid primitive.
-      add_structural();
+      if (follows_token_end) { add_structural(); }
       while (idx+1<len && !char_is_space_or_operator(buf[idx+1]) &&
              buf[idx+1] != 0x1e && buf[idx+1] != '"') {
         idx++;
       };
+      follows_token_end = false;
     }
   }
   // We pad beyond.
