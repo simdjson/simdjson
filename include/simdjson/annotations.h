@@ -235,6 +235,28 @@ consteval T static_member_value(std::meta::info type, std::string_view name) {
   return T{};
 }
 
+// Message for a type that reflection cannot process as a structure. A base
+// class is the common case: nonstatic_data_members_of returns only direct
+// members, so inherited members would be dropped without a diagnostic.
+// std::variant and std::tuple have no reflectable members at all and take the
+// same path. The builder and the deserializer share this message.
+template <std::meta::info type>
+consteval std::string unsupported_bases_message() {
+  std::string message = std::string("simdjson: cannot reflect '") +
+                        std::string(std::meta::display_string_of(type)) + "'";
+  if (std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()).empty()) {
+    message += ": it has no reflectable data members. Reflection does not walk base classes, and "
+               "types such as std::variant and std::tuple have no reflectable members. Store the "
+               "state in direct data members (optionally with [[= simdjson::flatten]]), or use a "
+               "with<Adapter> annotation or a tag_invoke overload.";
+  } else {
+    message += ": reflection only sees direct data members, so inherited members would be "
+               "silently dropped. Add the base as a member (optionally with "
+               "[[= simdjson::flatten]]), or use a with<Adapter> annotation or a tag_invoke overload.";
+  }
+  return message;
+}
+
 consteval bool is_upper(char c) { return c >= 'A' && c <= 'Z'; }
 consteval bool is_lower(char c) { return c >= 'a' && c <= 'z'; }
 consteval bool is_digit(char c) { return c >= '0' && c <= '9'; }

@@ -147,4 +147,27 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST annotation_flatten_container_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure|flatten_requires_a_member_deserialized_member_by_member")
+
+  # Reflection rejects the shapes it cannot represent instead of dropping data
+  # or failing inside std::meta. The message names the type or the member.
+  add_dual_compile_test(reflection_inherited_members)
+  set_property(TEST reflection_inherited_members_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_members_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "inherited members would be silently dropped")
+  add_dual_compile_test(reflection_bit_field)
+  set_property(TEST reflection_bit_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_bit_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "cannot deserialize the bit-field")
+  add_dual_compile_test(reflection_anonymous_member)
+  set_property(TEST reflection_anonymous_member_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_anonymous_member_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "anonymous union or struct member")
+  add_dual_compile_test(reflection_std_array)
+  set_property(TEST reflection_std_array_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_std_array_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "of type std::array")
+  add_dual_compile_test(reflection_variant)
+  set_property(TEST reflection_variant_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_variant_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "std::variant and std::tuple have no reflectable members")
 endif()

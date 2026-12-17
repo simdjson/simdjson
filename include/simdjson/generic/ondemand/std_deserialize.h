@@ -13,7 +13,9 @@
 #include <limits>
 #include <type_traits>
 #if SIMDJSON_STATIC_REFLECTION
+#include <array>
 #include <meta>
+#include <string>
 #include <vector>
 // #include <static_reflection> // for std::define_static_string - header not available yet
 #endif
@@ -457,6 +459,16 @@ consteval bool is_eligible_member(std::meta::info mem) {
       && !simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_deserializing_tag);
 }
 
+// std::array has no public data members, so reflection would try to deserialize
+// its private storage as a structure and fail deep inside the value accessors.
+// The check below rejects it at the member that causes the failure.
+template <typename T>
+struct is_std_array : std::false_type {};
+template <typename T, std::size_t N>
+struct is_std_array<std::array<T, N>> : std::true_type {};
+template <typename T>
+inline constexpr bool is_std_array_v = is_std_array<std::remove_cvref_t<T>>::value;
+
 // A field is a data member reached from T through a chain of members: usually a
 // direct member of T (a path of length one), or a member of a member annotated
 // with flatten (the members of a flattened structure are fields of the enclosing
@@ -483,6 +495,41 @@ struct member_path {
 template <typename T>
 constexpr bool flattenable_type = user_defined_type<T> && !concepts::string_view_keyed_map<T>
     && !concepts::container_but_not_string<T> && !concepts::smart_pointer<T>;
+
+// Reject the member shapes that reflection cannot deserialize, naming the
+// member. Only public non-const members are deserialized, so skipped and
+// private members are exempt. The members of a flattened member are checked
+// recursively.
+template <std::meta::info type>
+consteval void validate_deserializable_members() {
+  static_assert(std::meta::bases_of(type, std::meta::access_context::unchecked()).empty(),
+                simdjson::detail::unsupported_bases_message<type>());
+  template for (constexpr auto mem : std::define_static_array(
+      std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked()))) {
+    if constexpr (is_eligible_member(mem)) {
+      // An unnamed member (an anonymous union or struct) cannot be keyed or
+      // bound to a reference: identifier_of would throw without this message.
+      static_assert(std::meta::has_identifier(mem),
+                    "simdjson: reflection cannot deserialize an anonymous union or struct member; give it a name");
+      // A bit-field cannot bind to the reference the deserializer writes
+      // through. Serialization still supports bit-fields.
+      static_assert(!std::meta::is_bit_field(mem),
+                    std::string("simdjson: reflection cannot deserialize the bit-field '") +
+                    std::string(std::meta::display_string_of(mem)) +
+                    "'; use a plain integer member instead");
+      // std::array would be deserialized through its private storage. A
+      // with<Adapter> annotation is the escape hatch.
+      constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
+      static_assert(!is_std_array_v<typename [: std::meta::type_of(mem) :]> || with_type != std::meta::info{},
+                    std::string("simdjson: reflection cannot deserialize member '") +
+                    std::string(std::meta::display_string_of(mem)) +
+                    "' of type std::array; use std::vector or a with<Adapter> annotation");
+      if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        validate_deserializable_members<simdjson::detail::flattened_type(mem)>();
+      }
+    }
+  }
+}
 
 consteval void append_eligible_fields(std::meta::info type, std::vector<std::meta::info> &prefix,
                                       std::vector<std::meta::info> &fields) {
@@ -898,6 +945,9 @@ consteval bool is_transparent() {
 template <typename T, typename ValT>
   requires(user_defined_type<T> && std::is_class_v<T>)
 error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
+  static_assert(!key_selector_reflection_detail::is_std_array_v<T>,
+                "simdjson: reflection cannot deserialize std::array; use std::vector or a with<Adapter> annotation");
+  key_selector_reflection_detail::validate_deserializable_members<^^T>();
   if constexpr (key_selector_reflection_detail::is_transparent<T>()) {
     constexpr auto mem = simdjson::detail::transparent_member(^^T);
     if constexpr (std::is_same_v<std::remove_cvref_t<ValT>, SIMDJSON_IMPLEMENTATION::ondemand::object>) {

@@ -306,6 +306,8 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
 // annotated with flatten are written in its place.
 template <class W, class T>
 simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
+  static_assert(std::meta::bases_of(^^T, std::meta::access_context::unchecked()).empty(),
+                simdjson::detail::unsupported_bases_message<^^T>());
   // Per-field block: ensure key+value worst case, then write key + value
   // through the writer's local pos. For arithmetic fields, the integer
   // write happens directly via write_uint on w.ptr+w.pos, so pos
@@ -488,6 +490,8 @@ namespace annotation_detail {
 
 template <class W, class T>
 simdjson_really_inline void atom_object(W &w, const T &t) {
+  static_assert(std::meta::bases_of(^^T, std::meta::access_context::unchecked()).empty(),
+                simdjson::detail::unsupported_bases_message<^^T>());
   if constexpr (simdjson::detail::has_annotation(^^T, ^^simdjson::detail::transparent_tag)) {
     // A transparent structure is serialized as its single member.
     constexpr auto dm = simdjson::detail::transparent_member(^^T);
