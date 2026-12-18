@@ -2687,8 +2687,115 @@ namespace document_stream_tests {
     return true;
   }
 
+  // Fallback stage 1 used to treat every short UTF-8 sequence as cut off
+  // whenever the batch was streaming. A byte already in the batch must be a
+  // continuation. A sequence that stops after valid continuations still waits
+  // for the next batch.
+  bool fallback_stream_rejects_bad_utf8_at_end() {
+    std::cout << "Running " << __func__ << std::endl;
+    const simdjson::implementation *fallback =
+        simdjson::get_available_implementations()["fallback"];
+    if (!fallback || !fallback->supported_by_runtime_system()) { return true; }
+    struct restore_active {
+      const simdjson::implementation *saved;
+      ~restore_active() { simdjson::get_active_implementation() = saved; }
+    } restore{simdjson::get_active_implementation()};
+    simdjson::get_active_implementation() = fallback;
+
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xE2\""));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xF0\x9F\""));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    {
+      simdjson::padded_string json(std::string("\"\xE2x"));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    // The euro sign is cut after two valid bytes. The earlier object remains.
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xE2\x82"));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        ASSERT_SUCCESS(doc.get(element));
+        count++;
+      }
+      ASSERT_EQUAL(count, 1);
+    }
+    // Same euro sign, split across a batch boundary, then closed.
+    {
+      const size_t batch = 64;
+      std::string head = "{\"ok\":1}\n\"";
+      std::string text = head;
+      text.append(batch - head.size() - 2, 'x');
+      text.append("\xE2\x82\xAC\"");
+      simdjson::padded_string json(text);
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        ASSERT_SUCCESS(doc.get(element));
+        if (count == 1) {
+          std::string_view value;
+          ASSERT_SUCCESS(element.get(value));
+          ASSERT_TRUE(value.size() >= 3 &&
+                      value.substr(value.size() - 3) == "\xE2\x82\xAC");
+        }
+        count++;
+      }
+      ASSERT_EQUAL(count, 2);
+    }
+    // The bad byte is the last byte of a later batch. The character still
+    // extends past that batch.
+    {
+      const size_t batch = 32;
+      std::string text(batch, ' ');
+      text.replace(0, 8, "{\"ok\":1}");
+      text.push_back('"');
+      text.append(29, 'x');
+      text.push_back('\xE2');
+      text.push_back('A');
+      text.append("zzz {\"b\":2}");
+      simdjson::padded_string json(text);
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        auto err = doc.get(element);
+        if (count == 0) {
+          ASSERT_SUCCESS(err);
+        } else {
+          ASSERT_ERROR(err, simdjson::UTF8_ERROR);
+        }
+        count++;
+      }
+      ASSERT_EQUAL(count, 2);
+    }
+    return true;
+  }
+
   bool run() {
-    return move_started_stream() &&
+    return fallback_stream_rejects_bad_utf8_at_end() &&
+           move_started_stream() &&
            stream_does_not_read_past_batch() &&
            json_sequence_tests() &&
            scalar_at_window_boundary() &&

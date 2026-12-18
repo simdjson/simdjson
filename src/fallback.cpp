@@ -84,7 +84,7 @@ simdjson_inline void validate_utf8_character() {
   if ((buf[idx] & 0x20) == 0) {
     // missing continuation
     if (simdjson_unlikely(idx+1 >= len || !is_continuation(buf[idx+1]))) {
-      if (idx+1 >= len && (is_streaming(partial) || is_cut_by_end(2))) { idx = len; return; }
+      if (idx+1 >= len && is_cut_by_end(2)) { idx = len; return; }
       error = UTF8_ERROR;
       idx++;
       return;
@@ -99,7 +99,7 @@ simdjson_inline void validate_utf8_character() {
   if ((buf[idx] & 0x10) == 0) {
     // missing continuation
     if (simdjson_unlikely(idx+2 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]))) {
-      if (idx+2 >= len && (is_streaming(partial) || is_cut_by_end(3))) { idx = len; return; }
+      if (idx+2 >= len && is_cut_by_end(3)) { idx = len; return; }
       error = UTF8_ERROR;
       idx++;
       return;
@@ -115,7 +115,7 @@ simdjson_inline void validate_utf8_character() {
   // 4-byte
   // missing continuation
   if (simdjson_unlikely(idx+3 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]) || !is_continuation(buf[idx+3]))) {
-    if (idx+3 >= len && (is_streaming(partial) || is_cut_by_end(4))) { idx = len; return; }
+    if (idx+3 >= len && is_cut_by_end(4)) { idx = len; return; }
     error = UTF8_ERROR;
     idx++;
     return;
@@ -259,6 +259,8 @@ simdjson_warn_unused simdjson_inline error_code scan() {
   parser.n_structural_indexes = uint32_t(next_structural_index - parser.structural_indexes.get());
   if (simdjson_unlikely(parser.n_structural_indexes == 0)) { return EMPTY; }
   parser.next_structural_index = 0;
+  // Return a UTF-8 error before streaming truncation.
+  if (error != SUCCESS) { return error; }
   if (partial == stage1_mode::streaming_partial) {
     if(unclosed_string) {
       parser.n_structural_indexes--;
