@@ -10,6 +10,7 @@
 
 #include <simdjson/fallback/begin.h>
 #include <generic/stage1/find_next_document_index.h>
+#include <generic/stage1/json_comment_scanner.h>
 #include <generic/stage2/stringparsing.h>
 #include <generic/stage2/logger.h>
 #include <generic/stage2/json_iterator.h>
@@ -444,6 +445,13 @@ static uint8_t jump_table[256 * 3] = {
     1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
     0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
 };
+
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  if (src != dst && len != 0) { std::memcpy(dst, src, len); }
+  stage1::json_comment_scanner scanner{};
+  scanner.scan(dst, 0, len);
+  return scanner.finish();
+}
 
 simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept {
   size_t i = 0, pos = 0;

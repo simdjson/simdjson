@@ -28,6 +28,7 @@ separate document](https://github.com/simdjson/simdjson/blob/master/doc/builder.
   * [The simdjson::from shortcut (experimental, C++20)](#the-simdjsonfrom-shortcut-experimental-c20)
   * [Order-independent reflective deserialization (experimental)](#order-independent-reflective-deserialization-experimental)
 - [Minifying JSON strings without parsing](#minifying-json-strings-without-parsing)
+- [Stripping comments](#stripping-comments)
 - [UTF-8 validation (alone)](#utf-8-validation-alone)
 - [JSON Pointer](#json-pointer)
 - [JSONPath](#jsonpath)
@@ -2071,6 +2072,26 @@ In some cases, you may have valid JSON strings that you do not wish to parse but
 ```
 
 Though it does not validate the JSON input, it will detect when the document ends with an unterminated string. E.g., it would refuse to minify the string `"this string is not terminated` because of the missing final quote.
+
+Stripping comments
+----------------------
+
+JSON does not allow comments or trailing commas, but configuration files often have them (JSONC). The function `simdjson::strip_comments(char * buffer, size_t length)` overwrites the comments and the trailing commas with spaces, in place, so that the result can be parsed as JSON. A line comment runs from `//` to the end of the line, and a block comment from `/*` to `*/`. Comments inside strings are left alone. A trailing comma is a comma that follows a value and comes before `]` or `}`, with only white space and comments in between, as in `[1, 2,]`. Other commas are kept, so `[,]` and `[1,,]` are still rejected by the parser. The length does not change and the line feeds and carriage returns are kept, so that offsets and line numbers stay the same. Like `simdjson::minify`, it does not validate the input. It returns `UNCLOSED_COMMENT` if the text ends inside a block comment and `UNCLOSED_STRING` if it ends inside a string.
+
+```cpp
+  simdjson::padded_string json = R"({
+    // The port.
+    "port": 8080, /* default */
+    "url": "https://example.com/",
+  })"_padded;
+  auto error = simdjson::strip_comments(json.data(), json.size());
+  if (error) { std::cerr << simdjson::error_message(error); }
+  simdjson::dom::parser parser;
+  simdjson::dom::element doc;
+  error = parser.parse(json).get(doc);
+```
+
+The function `simdjson::strip_comments(const char * source, char * destination, size_t length)` writes the result to another buffer of `length` bytes instead, which saves copying the text first. The two buffers must not overlap, unless they are the same buffer.
 
 
 UTF-8 validation (alone)

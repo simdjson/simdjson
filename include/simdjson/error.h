@@ -52,6 +52,7 @@ enum error_code {
   TRAILING_CONTENT,           ///< Unexpected trailing content in the JSON input
   OUT_OF_CAPACITY,            ///< The capacity was exceeded, we cannot allocate enough memory.
   UNKNOWN_FIELD,              ///< JSON field does not map to any member of the target (see simdjson::deny_unknown_fields)
+  UNCLOSED_COMMENT,           ///< A block comment is not closed (see simdjson::strip_comments)
   NUM_ERROR_CODES             ///< Placeholder for end of error code list.
 };
 
