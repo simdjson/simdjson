@@ -291,19 +291,16 @@ inline void document_stream::next() noexcept {
   if (error) { return; }
   next_document();
   if (error) { return; }
-  auto cur_struct_index = doc.iter._root - parser->implementation->structural_indexes.get();
-  doc_index = batch_start + parser->implementation->structural_indexes[cur_struct_index];
-  // A colon between values is not a document. The tail scan does not run when
-  // the batch ends on an ordinary object, so stop here instead of yielding ":".
-  if (cur_struct_index >= 0 &&
-      cur_struct_index < static_cast<int64_t>(parser->implementation->n_structural_indexes) &&
-      doc_index < len && buf[doc_index] == ':') {
-    error = TAPE_ERROR;
-    return;
-  }
-
-  // Check if at end of structural indexes (i.e. at end of batch)
-  if(cur_struct_index >= static_cast<int64_t>(parser->implementation->n_structural_indexes)) {
+  auto indexes = parser->implementation->structural_indexes.get();
+  auto cur_struct_index = doc.iter._root - indexes;
+  const auto n_structural =
+      static_cast<int64_t>(parser->implementation->n_structural_indexes);
+  doc_index = batch_start + indexes[cur_struct_index];
+  // The index at n_structural is the batch sentinel. One comparison separates
+  // that from an in-batch root, so a well-formed document does not repeat the
+  // range test. A colon between values is not a document: the tail scan does
+  // not run when the batch ends on an ordinary object.
+  if (cur_struct_index >= n_structural) {
     // The batch was cut at stray punctuation. Stop after the documents that
     // completed, at that punctuation, instead of parsing it as a document.
     if (parser->invalid_tail_error) {
@@ -369,6 +366,9 @@ inline void document_stream::next() noexcept {
       doc_index = batch_start + parser->implementation->structural_indexes[0];
       if (doc_index < len && buf[doc_index] == ':') { error = TAPE_ERROR; return; }
     }
+  } else if (simdjson_unlikely(cur_struct_index >= 0 && doc_index < len && buf[doc_index] == ':')) {
+    // In-batch root. The index is already known to be inside this batch.
+    error = TAPE_ERROR;
   }
 }
 
