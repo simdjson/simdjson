@@ -259,11 +259,15 @@ inline void document_stream::start() noexcept {
   // after the RS delimiter and any following whitespace. For regular mode, it is
   // the offset from batch_start to the first document in the batch.
   doc_index = batch_start + parser->implementation->structural_indexes[0];
+  // A colon is never a document. Stage 1 can leave one between two values.
+  if (doc_index < len && buf[doc_index] == ':') { error = TAPE_ERROR; return; }
   doc = document(json_iterator(&buf[batch_start], parser));
   doc.iter._streaming = true;
 
   #ifdef SIMDJSON_THREADS_ENABLED
-  if (use_thread && next_batch_start() < len) {
+  // A cut at stray punctuation is reported when this batch's documents are
+  // consumed. Do not stage the batch that starts on that punctuation.
+  if (use_thread && next_batch_start() < len && !parser->invalid_tail_error) {
     // Kick off the first thread on next batch if needed
     if (worker.get() == nullptr) {
       worker.reset(new(std::nothrow) stage1_worker());
@@ -289,9 +293,24 @@ inline void document_stream::next() noexcept {
   if (error) { return; }
   auto cur_struct_index = doc.iter._root - parser->implementation->structural_indexes.get();
   doc_index = batch_start + parser->implementation->structural_indexes[cur_struct_index];
+  // A colon between values is not a document. The tail scan does not run when
+  // the batch ends on an ordinary object, so stop here instead of yielding ":".
+  if (cur_struct_index >= 0 &&
+      cur_struct_index < static_cast<int64_t>(parser->implementation->n_structural_indexes) &&
+      doc_index < len && buf[doc_index] == ':') {
+    error = TAPE_ERROR;
+    return;
+  }
 
   // Check if at end of structural indexes (i.e. at end of batch)
   if(cur_struct_index >= static_cast<int64_t>(parser->implementation->n_structural_indexes)) {
+    // The batch was cut at stray punctuation. Stop after the documents that
+    // completed, at that punctuation, instead of parsing it as a document.
+    if (parser->invalid_tail_error) {
+      doc_index = batch_start + parser->invalid_tail_offset;
+      error = parser->invalid_tail_error;
+      return;
+    }
     error = EMPTY;
     // Load another batch (if available)
     while (error == EMPTY) {
@@ -348,6 +367,7 @@ inline void document_stream::next() noexcept {
 
       if (error) { continue; } // If the error was EMPTY, we may want to load another batch.
       doc_index = batch_start + parser->implementation->structural_indexes[0];
+      if (doc_index < len && buf[doc_index] == ':') { error = TAPE_ERROR; return; }
     }
   }
 }
@@ -468,7 +488,7 @@ inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uin
     switch (expected) {
       case value: case first_value:
         if (c == ']' && expected == first_value) { depth--; expected = comma_or_close; break; }
-        if (c == ',' || c == ':' || c == ']' || c == '}') { return cut; }
+        if (c == ',' || c == ':' || c == ']' || c == '}') { error = TAPE_ERROR; return cut; }
         expected = comma_or_close;
         if (c == '[' || c == '{') {
           if (depth == capacity) {
@@ -495,16 +515,16 @@ inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uin
         break;
       case key: case first_key:
         if (c == '}' && expected == first_key) { depth--; expected = comma_or_close; break; }
-        if (c != '"') { return cut; }
+        if (c != '"') { error = TAPE_ERROR; return cut; }
         expected = colon;
         break;
       case colon:
-        if (c != ':') { return cut; }
+        if (c != ':') { error = TAPE_ERROR; return cut; }
         expected = value;
         break;
       case comma_or_close:
         if (c == ',') { expected = in_object ? key : value; break; }
-        if (c != (in_object ? '}' : ']')) { return cut; }
+        if (c != (in_object ? '}' : ']')) { error = TAPE_ERROR; return cut; }
         depth--;
         break;
     }
@@ -515,7 +535,13 @@ inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uin
 
 // If the byte past the batch could continue its last document, end the batch
 // before an invalid tail, so that On-Demand cannot read past it. Once per batch.
-simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_parser_implementation &impl, const uint8_t *batch) noexcept {
+// A syntax error at the cut is stored in tail_error and reported after the
+// documents that completed. An allocation failure is not stored there.
+simdjson_never_inline error_code end_batch_before_invalid_tail(
+    internal::dom_parser_implementation &impl, const uint8_t *batch, size_t window,
+    error_code &tail_error, uint32_t &tail_offset) noexcept {
+  tail_error = SUCCESS;
+  tail_offset = 0;
   const uint32_t n = impl.n_structural_indexes;
   if (n == 0) { return SUCCESS; }
   const uint32_t *const first = impl.structural_indexes.get();
@@ -541,10 +567,10 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
   }
   error_code scan_error = SUCCESS;
   const uint32_t *cut = end_of_complete_documents(batch, start, end, scan_error);
-  if (scan_error == MEMALLOC && start != first) {
-    scan_error = SUCCESS;
-    cut = end_of_complete_documents(batch, first, end, scan_error);
-  } else if (!scan_error && cut != end && start != first) {
+  // The short span starts in the value state, so punctuation that belongs to
+  // an earlier document looks like a syntax error. Trust only a scan from the
+  // first index.
+  if (start != first && (scan_error || cut != end)) {
     scan_error = SUCCESS;
     cut = end_of_complete_documents(batch, first, end, scan_error);
   }
@@ -558,16 +584,31 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
     }
     return MEMALLOC;
   }
-  if (cut == end) { return SUCCESS; }
+  if (cut == end) {
+    // Stage 1 may already start the next batch on a colon. A colon is not a
+    // separator. ',' and ']' still end a comma-delimited batch cleanly.
+    if (size_t(*end) < window && next == ':') {
+      tail_error = TAPE_ERROR;
+      tail_offset = *end;
+    }
+    return SUCCESS;
+  }
   if (cut == first) { return TAPE_ERROR; }
   impl.n_structural_indexes = uint32_t(cut - first);
   impl.structural_indexes[impl.n_structural_indexes + 1] = *cut; // for truncated_bytes()
+  // An incomplete document continues in the next batch. A syntax error does not.
+  if (scan_error == TAPE_ERROR) {
+    tail_error = TAPE_ERROR;
+    tail_offset = *cut;
+  }
   return SUCCESS;
 }
 
 inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch_start) noexcept {
   // This code only updates the structural index in the parser, it does not update any json_iterator
   // instance.
+  p.invalid_tail_error = SUCCESS;
+  p.invalid_tail_offset = 0;
   size_t remaining = len - _batch_start;
   stage1_mode mode;
   if (remaining <= batch_size) {
@@ -587,7 +628,9 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(
+        *p.implementation, &buf[_batch_start], remaining,
+        p.invalid_tail_error, p.invalid_tail_offset);
   } else {
     // Partial batch
     switch (format) {
@@ -605,7 +648,9 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(
+        *p.implementation, &buf[_batch_start], batch_size,
+        p.invalid_tail_error, p.invalid_tail_offset);
   }
 }
 
@@ -725,6 +770,9 @@ inline void document_stream::load_from_stage1_thread() noexcept {
   // Returning here would leave no job for the next call, which then swaps
   // the stale previous batch back in and ends the stream early.
   if (error && error != EMPTY) { return; }
+  // The documents of this batch are still yielded. Do not stage the batch
+  // that starts on the stray punctuation.
+  if (parser->invalid_tail_error) { return; }
 
   // If there's anything left, start the stage 1 thread!
   if (next_batch_start() < len) {
