@@ -909,23 +909,25 @@ void extract_from(string_builder &b, const T &obj) {
 
       // Only serialize this field if it's in our list of requested fields
       if constexpr (requested.found) {
-        static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
-        static constexpr auto first_key = std::define_static_string(
-            constevalutil::consteval_to_quoted_escaped(key) + ":");
-        static constexpr auto rest_key = std::define_static_string(
-            std::string(",") + constevalutil::consteval_to_quoted_escaped(key) + ":");
-        constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
-        constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
-        if (!w.ensure(rest_key_len)) { w.sync(); return; }
-        if (first) {
-          std::memcpy(w.ptr + w.pos, first_key, first_key_len);
-          w.pos += first_key_len;
-        } else {
-          std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
-          w.pos += rest_key_len;
+        if (annotation_detail::should_serialize<mem>(obj.[:mem:])) {
+          static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
+          static constexpr auto first_key = std::define_static_string(
+              constevalutil::consteval_to_quoted_escaped(key) + ":");
+          static constexpr auto rest_key = std::define_static_string(
+              std::string(",") + constevalutil::consteval_to_quoted_escaped(key) + ":");
+          constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
+          constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
+          if (!w.ensure(rest_key_len)) { w.sync(); return; }
+          if (first) {
+            std::memcpy(w.ptr + w.pos, first_key, first_key_len);
+            w.pos += first_key_len;
+          } else {
+            std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
+            w.pos += rest_key_len;
+          }
+          first = false;
+          annotation_detail::atom_member<mem>(w, obj.[:mem:]);
         }
-        first = false;
-        atom(w, obj.[:mem:]);
       }
     }
   };

@@ -405,6 +405,15 @@ bool skip_serializing_if_test() {
   partial.count = 9;
   ASSERT_SUCCESS(simdjson::to_json(partial).get(out));
   ASSERT_EQUAL(out, R"({"count":9,"always":0})");
+  // extract_from applies the same predicates to the requested members.
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "values", "count", "always">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({"always":0})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "note", "count">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "count", "always">(partial).get(out)));
+  ASSERT_EQUAL(out, R"({"count":9,"always":0})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "values", "note">(full).get(out)));
+  ASSERT_EQUAL(out, R"({"maybe":1,"values":[2,3],"note":"hi"})");
 #endif
   TEST_SUCCEED();
 }
@@ -463,6 +472,8 @@ bool with_adapter_test() {
 #if SIMDJSON_STATIC_REFLECTION
   std::string out;
   ASSERT_SUCCESS(simdjson::to_json(WithAdapters{true, 12}).get(out));
+  ASSERT_EQUAL(out, R"({"enabled":"yes","id":"12"})");
+  ASSERT_SUCCESS((simdjson::extract_from<"id", "enabled">(WithAdapters{true, 12}).get(out)));
   ASSERT_EQUAL(out, R"({"enabled":"yes","id":"12"})");
   WithAdapters w;
   // int_as_string has no deserialize: the default (a JSON number) applies.
