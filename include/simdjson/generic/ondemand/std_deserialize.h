@@ -521,9 +521,6 @@ consteval std::meta::info field_leaf(std::meta::info path) {
   return std::meta::extract<std::meta::info>(std::meta::template_arguments_of(path).back());
 }
 
-// The eligible fields of T, computed once per type. Walking the members and
-// their annotations is a consteval cost, and the paths below ask for the same
-// list several times.
 template <typename T>
 inline constexpr auto cached_eligible_fields = std::define_static_array(eligible_fields(^^T));
 
@@ -549,7 +546,7 @@ consteval std::vector<const char *> accepted_keys_of(std::meta::info entity) {
 }
 
 // Every key accepted for T, in field order: each eligible field followed by its
-// aliases. This is the key list of T's key_selector, computed once per type.
+// aliases. This is the key list of T's key_selector.
 template <typename T>
 consteval std::vector<const char *> accepted_keys_for_type() {
   std::vector<const char *> keys;

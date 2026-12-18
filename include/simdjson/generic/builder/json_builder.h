@@ -222,8 +222,6 @@ consteval bool member_has_writer() {
   return ok;
 }
 
-// The data members of T, computed once per type: the recursion check, the size
-// bound and the writer all walk the same list.
 template <class T>
 inline constexpr auto cached_data_members = std::define_static_array(
     std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
@@ -273,8 +271,6 @@ consteval bool is_recursive() {
   return members_reach<T, T>();
 }
 
-// Whether T may contain itself. The answer is fixed per type, and both the
-// writer and the size bound ask for it.
 template <class T>
 inline constexpr bool is_recursive_v = is_recursive<T>();
 
@@ -312,11 +308,7 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
   }
 }
 
-// The JSON key of a member as written by atom_fields: escaped, quoted, and
-// padded with zeroes to a whole 16-byte block. atom_fields copies the key as
-// whole blocks and advances by the real length. Both forms (with and without
-// the leading comma) are computed once per member. fields_bound uses only the
-// unpadded rest_key_len.
+// One escaped member key, shared by atom_fields and fields_bound.
 template <auto dm>
 struct atom_key {
   static constexpr const char *escaped = std::define_static_string(
@@ -333,8 +325,6 @@ struct atom_key {
       std::string(rest_padded_len - rest_key_len, '\0'));
 };
 
-// The escaped JSON key of an enumerator, computed once per enumerator. The
-// enum writer and enum_bound both need it.
 template <auto enum_val>
 inline constexpr const char *cached_enum_key = std::define_static_string(
     constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
@@ -684,8 +674,6 @@ consteval bool is_bounded() {
   }
 }
 
-// Whether size_bound covers T. The answer is fixed per type, and both
-// append_bounded and to_json ask for it.
 template <class T>
 inline constexpr bool is_bounded_v = is_bounded<T>();
 
