@@ -1700,6 +1700,60 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // A finished document before a stray comma or colon stays in the stream.
+    // The punctuation is reported on its own, not glued onto that document.
+    bool document_before_stray_comma_or_colon() {
+        TEST_START();
+        struct test_case {
+            stream_format format;
+            std::string input;
+            std::vector<std::string_view> expected;
+            std::string_view error_source; // empty when the stream ends cleanly
+        };
+        const std::vector<test_case> cases = {
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2},)",
+             {R"({"ok":1})", R"({"ok":2})"}, ","},
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2}:)",
+             {R"({"ok":1})", R"({"ok":2})"}, ":"},
+            {stream_format::whitespace_delimited, R"({"a":1},{"b":2},)",
+             {R"({"a":1})"}, R"(,{"b":2},)"},
+            {stream_format::whitespace_delimited, R"({"a":1},{"b":2}:)",
+             {R"({"a":1})"}, R"(,{"b":2}:)"},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2}:)",
+             {R"({"a":1})", R"({"b":2})"}, ":"},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2},)",
+             {R"({"a":1})", R"({"b":2})"}, ""},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2})",
+             {R"({"a":1})", R"({"b":2})"}, ""},
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2})",
+             {R"({"ok":1})", R"({"ok":2})"}, ""},
+        };
+        for (const auto &c : cases) {
+            padded_string json(c.input);
+            ondemand::parser parser;
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS( parser.iterate_many(json, ondemand::DEFAULT_BATCH_SIZE, c.format).get(stream) );
+            auto i = stream.begin();
+            for (std::string_view want : c.expected) {
+                ASSERT_TRUE( i != stream.end() );
+                ondemand::document_reference doc;
+                ASSERT_SUCCESS( (*i).get(doc) );
+                std::string_view raw;
+                ASSERT_SUCCESS( doc.raw_json().get(raw) );
+                ASSERT_EQUAL( raw, want );
+                ++i;
+            }
+            if (!c.error_source.empty()) {
+                ASSERT_TRUE( i != stream.end() );
+                ASSERT_ERROR( i.error(), TAPE_ERROR );
+                ASSERT_EQUAL( i.source(), c.error_source );
+                ++i;
+            }
+            ASSERT_TRUE( i == stream.end() );
+        }
+        TEST_SUCCEED();
+    }
+
     // raw_json_token() of a value at the end of the last document of a stream
     // is empty. The value after the ':' of an incomplete last document sits at
     // the end of the structural indexes, and the index after it holds the start
@@ -3511,6 +3565,7 @@ bool run() {
             newline_delimited_scalars() &&
             raw_json_of_scalar_documents() &&
             raw_json_ends_on_the_document() &&
+            document_before_stray_comma_or_colon() &&
             raw_json_token_in_truncated_last_document() &&
             newline_delimited_agrees_with_default() &&
             stress_data_race() &&

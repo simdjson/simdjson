@@ -441,23 +441,28 @@ inline size_t document_stream::next_batch_start() const noexcept {
   return batch_start + parser->implementation->structural_indexes[parser->implementation->n_structural_indexes];
 }
 
-// Whether the documents in [pos, end) are well formed. Balanced brackets are not
-// enough: On-Demand may skip the ] in `[1,]` as a value.
-inline bool stream_documents_are_well_formed(const uint8_t *batch, const uint32_t *pos, const uint32_t *end) noexcept {
+// End of the complete documents in [pos, end). Balanced brackets are not
+// enough: On-Demand may skip the ] in `[1,]` as a value. The result is end
+// when every document is complete.
+inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uint32_t *pos, const uint32_t *end) noexcept {
   uint64_t is_object[16]{}; // one bit per open container, up to depth 1024
   size_t depth = 0;
   enum { value, first_value, key, first_key, colon, comma_or_close } expected = value;
+  const uint32_t *cut = pos;
   for (; pos < end; pos++) {
     const uint8_t c = batch[*pos];
-    if (expected == comma_or_close && depth == 0) { expected = value; } // next document
+    if (expected == comma_or_close && depth == 0) { // next document
+      cut = pos;
+      expected = value;
+    }
     const bool in_object = depth > 0 && ((is_object[(depth - 1) / 64] >> ((depth - 1) % 64)) & 1);
     switch (expected) {
       case value: case first_value:
         if (c == ']' && expected == first_value) { depth--; expected = comma_or_close; break; }
-        if (c == ',' || c == ':' || c == ']' || c == '}') { return false; }
+        if (c == ',' || c == ':' || c == ']' || c == '}') { return cut; }
         expected = comma_or_close;
         if (c == '[' || c == '{') {
-          if (depth == 1024) { return false; }
+          if (depth == 1024) { return cut; }
           const uint64_t bit = uint64_t(1) << (depth % 64);
           is_object[depth / 64] = (c == '{') ? (is_object[depth / 64] | bit) : (is_object[depth / 64] & ~bit);
           depth++;
@@ -466,21 +471,22 @@ inline bool stream_documents_are_well_formed(const uint8_t *batch, const uint32_
         break;
       case key: case first_key:
         if (c == '}' && expected == first_key) { depth--; expected = comma_or_close; break; }
-        if (c != '"') { return false; }
+        if (c != '"') { return cut; }
         expected = colon;
         break;
       case colon:
-        if (c != ':') { return false; }
+        if (c != ':') { return cut; }
         expected = value;
         break;
       case comma_or_close:
         if (c == ',') { expected = in_object ? key : value; break; }
-        if (c != (in_object ? '}' : ']')) { return false; }
+        if (c != (in_object ? '}' : ']')) { return cut; }
         depth--;
         break;
     }
   }
-  return depth == 0 && expected == comma_or_close;
+  if (depth == 0 && expected == comma_or_close) { return end; }
+  return cut;
 }
 
 // If the byte past the batch could continue its last document, end the batch
@@ -496,16 +502,10 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
         last == ',' || last == ':' || last == '[' || last == '{')) {
     return SUCCESS;
   }
-  const uint32_t *start = end - 1;
-  for (; start > first; start--) {
-    const uint8_t c = batch[*start];
-    const uint8_t previous = batch[*(start - 1)];
-    if (c != ',' && c != ':' && c != ']' && c != '}' &&
-        previous != '[' && previous != '{' && previous != ',' && previous != ':') {
-      break;
-    }
-  }
-  if (stream_documents_are_well_formed(batch, start, end)) { return SUCCESS; }
+  // Keep every finished document. A comma between documents is not a comma
+  // inside the document before it.
+  const uint32_t *start = end_of_complete_documents(batch, first, end);
+  if (start == end) { return SUCCESS; }
   if (start == first) { return TAPE_ERROR; }
   impl.n_structural_indexes = uint32_t(start - first);
   impl.structural_indexes[impl.n_structural_indexes + 1] = *start; // for truncated_bytes()
