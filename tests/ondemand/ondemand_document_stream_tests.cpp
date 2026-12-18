@@ -1784,6 +1784,34 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // max_depth is a development check. A smaller value must not drop a valid
+    // deeper document from a release stream, and a large value must still
+    // parse a shallow array.
+    bool small_max_depth_keeps_nested_document() {
+        TEST_START();
+        padded_string json(std::string("[{},[[[0]]]]"));
+        ondemand::parser parser;
+        ASSERT_SUCCESS(parser.allocate(4096, 2));
+        ondemand::document_stream stream;
+        ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
+        auto i = stream.begin();
+        ASSERT_TRUE(i != stream.end());
+        ondemand::document_reference doc;
+        ASSERT_SUCCESS((*i).get(doc));
+        std::string_view raw;
+        ASSERT_SUCCESS(doc.raw_json().get(raw));
+        ASSERT_EQUAL(raw, "{}");
+        ++i;
+        ASSERT_TRUE(i != stream.end());
+        ASSERT_SUCCESS((*i).get(doc));
+        ASSERT_SUCCESS(doc.raw_json().get(raw));
+        ASSERT_EQUAL(raw, "[[[0]]]");
+        ++i;
+        ASSERT_TRUE(i == stream.end());
+        ASSERT_EQUAL(stream.truncated_bytes(), 0);
+        TEST_SUCCEED();
+    }
+
     // raw_json_token() of a value at the end of the last document of a stream
     // is empty. The value after the ':' of an incomplete last document sits at
     // the end of the structural indexes, and the index after it holds the start
@@ -3597,6 +3625,7 @@ bool run() {
             raw_json_ends_on_the_document() &&
             document_before_stray_comma_or_colon() &&
             deep_array_element_respects_parser_depth() &&
+            small_max_depth_keeps_nested_document() &&
             raw_json_token_in_truncated_last_document() &&
             newline_delimited_agrees_with_default() &&
             stress_data_race() &&
