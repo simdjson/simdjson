@@ -120,12 +120,12 @@ simdjson_inline void base_formatter<formatter>::number(double x) {
 
   // Must be to_chars_buffer_size (40): only ~24 chars are emitted, but
   // to_chars over-writes with fixed-size 16/17-byte copies for inlining.
-  simdjson_indeterminate char number_buffer[simdjson::internal::to_chars_buffer_size];
+  char *number_buffer = buffer.reserve(simdjson::internal::to_chars_buffer_size);
   // Currently, passing the nullptr to the second argument is
   // safe because our implementation does not check the second
   // argument.
   char *newp = simdjson::internal::to_chars(number_buffer, nullptr, x);
-  chars(number_buffer, newp);
+  buffer.set_end(newp);
 }
 
 template <class formatter>
