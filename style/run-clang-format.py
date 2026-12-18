@@ -81,8 +81,8 @@ class UnexpectedError(Exception):
 def run_clang_format_diff_wrapper(args, file):
     try:
         return run_clang_format_diff(args, file)
-    except DiffError as d:
-        raise DiffError(*d.args)  # unpack all its arguments
+    except DiffError:
+        raise
     except Exception as e:
         raise UnexpectedError(f'{file}: {e.__class__.__name__}: {e}', e)
 
@@ -92,7 +92,7 @@ def run_clang_format_diff(args, file):
         with open(file, 'r', encoding='utf-8') as f:
             original = f.readlines()
     except IOError as exc:
-        raise DiffError(*exc.args)  # get all IOError argument to DiffError
+        raise DiffError(str(exc))
     invocation = [args.clang_format_executable, file]
 
     # Use of utf-8 to decode the process output.
@@ -120,7 +120,7 @@ def run_clang_format_diff(args, file):
                                 stderr=subprocess.PIPE, universal_newlines=True,
                                 encoding='utf-8')
     except OSError as exc:
-        raise DiffError(*exc.args)  # get all OSError argument to DiffError
+        raise DiffError(str(exc))
     # hopefully the stderr pipe won't get full and block the process
     proc_stdout = proc.stdout
     proc_stderr = proc.stderr
@@ -206,11 +206,12 @@ def main():
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 
     if args.color == 'auto':  # Default
-        is_output_colored = sys.stderr.isatty()
+        is_stderr_colored = sys.stderr.isatty()
+        is_stdout_colored = sys.stdout.isatty()
     elif args.color == 'always':
-        is_output_colored = True
+        is_stdout_colored = is_stderr_colored = True
     else:  #  args.color == 'never':
-        is_output_colored = False
+        is_stdout_colored = is_stderr_colored = False
 
     return_code = ExitStatus.SUCCESS
     files = list_files(args.files,
@@ -220,8 +221,8 @@ def main():
     if not files:
         return None
 
-    # make sure minimal is 1 and maximal is same number of logic CPU
-    num_jobs = max(1, min(args.j, multiprocessing.cpu_count()))
+    # make sure there's no extra job (worker)
+    num_jobs = min(len(files), min(args.j, multiprocessing.cpu_count()))
 
     if num_jobs == 1:
         # execute directly instead of in a pool,
@@ -238,12 +239,12 @@ def main():
         except StopIteration:
             break
         except DiffError as e:
-            print_trouble(parser.prog, str(e), use_colors=is_output_colored)
+            print_trouble(parser.prog, str(e), use_colors=is_stderr_colored)
             return_code = ExitStatus.TROUBLE
             # unpack and make sure newline between errors
             print(*e.errs, sep="\n", file=sys.stderr)
         except UnexpectedError as e:
-            print_trouble(parser.prog, str(e), use_colors=is_output_colored)
+            print_trouble(parser.prog, str(e), use_colors=is_stderr_colored)
             print(e.formatted_traceback, file=sys.stderr)
             return_code = ExitStatus.TROUBLE
             # stop at the first unexpected error,
@@ -258,7 +259,7 @@ def main():
             if not outs:  # empty list is Falsy value :]
                 continue
             if not args.quiet:
-                diff_lines = colorize(outs) if is_output_colored else outs
+                diff_lines = colorize(outs) if is_stdout_colored else outs
                 print(*diff_lines, sep="")  # unpack all lines of diff
             if return_code == ExitStatus.SUCCESS:
                 return_code = ExitStatus.DIFF
