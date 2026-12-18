@@ -314,9 +314,9 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
 
 // The JSON key of a member as written by atom_fields: escaped, quoted, and
 // padded with zeroes to a whole 16-byte block. atom_fields copies the key as
-// whole blocks and advances by the real length, so both forms (with and without
-// the leading comma) and their padded lengths are computed once per member and
-// shared with fields_bound.
+// whole blocks and advances by the real length. Both forms (with and without
+// the leading comma) are computed once per member. fields_bound uses only the
+// unpadded rest_key_len.
 template <auto dm>
 struct atom_key {
   static constexpr const char *escaped = std::define_static_string(
