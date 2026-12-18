@@ -73,7 +73,7 @@ inline simdjson_result<size_t> parser::read_file(std::string_view path) noexcept
 #endif
 
   // Make sure we have enough capacity to load the file
-  if (_loaded_bytes_capacity < size_t(len)) {
+  if (!loaded_bytes || _loaded_bytes_capacity < size_t(len)) {
     loaded_bytes.reset( internal::allocate_padded_buffer(len) );
     if (!loaded_bytes) {
       std::fclose(fp);
