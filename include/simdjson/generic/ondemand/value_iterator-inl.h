@@ -219,12 +219,9 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::find_
   while (has_value) {
     // Get the key and colon, stopping at the value.
     raw_json_string actual_key;
-    // field_key() advances the pointer and checks that '"' is found (corresponding to a key).
-    // The depth is left unchanged by field_key().
-    if ((error = field_key().get(actual_key) )) { abandon(); return error; };
-    // field_value() will advance and check that we find a ':' separating the
-    // key and the value. It will also increment the depth by one.
-    if ((error = field_value() )) { abandon(); return error; }
+    // field_key_and_colon() checks that we have a key followed by ':', advances to the value
+    // and increments the depth by one.
+    if ((error = field_key_and_colon(actual_key) )) { abandon(); return error; }
     // If it matches, stop and return
     if (key_matches(actual_key, key)) {
       logger::log_event(*this, "match", key, -2);
@@ -343,12 +340,9 @@ simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::find_
 
     // Get the key and colon, stopping at the value.
     raw_json_string actual_key;
-    // field_key() advances the pointer and checks that '"' is found (corresponding to a key).
-    // The depth is left unchanged by field_key().
-    if ((error = field_key().get(actual_key) )) { abandon(); return error; };
-    // field_value() will advance and check that we find a ':' separating the
-    // key and the value. It will also increment the depth by one.
-    if ((error = field_value() )) { abandon(); return error; }
+    // field_key_and_colon() checks that we have a key followed by ':', advances to the value
+    // and increments the depth by one.
+    if ((error = field_key_and_colon(actual_key) )) { abandon(); return error; }
 
     // If it matches, stop and return
     if (key_matches(actual_key, key)) {
@@ -458,6 +452,26 @@ simdjson_warn_unused simdjson_inline error_code value_iterator::field_value() no
   if (*_json_iter->return_current_and_advance() != ':') { return report_error(TAPE_ERROR, "Missing colon in object field"); }
   _json_iter->descend_to(depth()+1);
   return SUCCESS;
+}
+
+simdjson_warn_unused simdjson_inline error_code value_iterator::field_key_and_colon(raw_json_string &key) noexcept {
+  assert_at_next();
+
+  // Advance once in the common case. field_key() and field_value() report the errors.
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+  const bool complete = !_json_iter->allow_incomplete_json();
+#else
+  constexpr bool complete = true;
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+  const uint8_t *k = _json_iter->peek();
+  if (simdjson_likely(complete && *k == '"' && *_json_iter->peek(1) == ':')) {
+    key = raw_json_string(k+1);
+    _json_iter->token.set_position(_json_iter->position() + 2);
+    _json_iter->descend_to(depth()+1);
+    return SUCCESS;
+  }
+  SIMDJSON_TRY( field_key().get(key) );
+  return field_value();
 }
 
 simdjson_warn_unused simdjson_inline simdjson_result<bool> value_iterator::start_array() noexcept {
