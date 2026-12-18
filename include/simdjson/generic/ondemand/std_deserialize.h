@@ -777,6 +777,28 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
+// True when reading member `mem` cannot throw from user code: the deserialize
+// function of its with<Adapter> annotation and its default_from factory, if
+// any, are noexcept. extract_into is noexcept and requires it.
+template <auto mem>
+consteval bool member_hooks_are_noexcept() {
+  using M = typename [: std::meta::type_of(mem) :];
+  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
+  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
+  bool hooks_noexcept = true;
+  if constexpr (with_type != std::meta::info{}) {
+    using adapter = typename [: with_type :]::adapter;
+    if constexpr (requires(SIMDJSON_IMPLEMENTATION::ondemand::value &v, M &m) { adapter::deserialize(v, m); }) {
+      hooks_noexcept = hooks_noexcept && noexcept(adapter::deserialize(
+          std::declval<SIMDJSON_IMPLEMENTATION::ondemand::value &>(), std::declval<M &>()));
+    }
+  }
+  if constexpr (default_from_type != std::meta::info{}) {
+    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
+  }
+  return hooks_noexcept;
+}
+
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -812,6 +834,9 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default or a with<Adapter> annotation, or a member
         // of a requested flattened member: read it as get() would.
+        static_assert(member_hooks_are_noexcept<mem>(),
+                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
+                      "and a default_from factory must be noexcept");
         SIMDJSON_IMPLEMENTATION::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         if constexpr (All) {

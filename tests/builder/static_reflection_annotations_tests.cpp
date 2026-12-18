@@ -58,7 +58,7 @@ struct [[= simdjson::default_value]] AllDefaults {
   bool secure = false;
 };
 
-int make_timeout() { return 30; }
+int make_timeout() noexcept { return 30; }
 
 struct DefaultFrom {
   std::string name = "";
@@ -71,7 +71,7 @@ struct yes_no {
   static void serialize(simdjson::builder::string_builder &b, const bool &v) {
     b.append_raw(v ? "\"yes\"" : "\"no\"");
   }
-  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) noexcept {
     std::string_view s;
     SIMDJSON_TRY(v.get_string().get(s));
     if (s == "yes") { out = true; return simdjson::SUCCESS; }

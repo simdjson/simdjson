@@ -1678,7 +1678,8 @@ name that matches no member, or only a member marked `skip`,
 `skip_deserializing` or `const`, is a compile-time error. A requested
 member is read as `get()` would read it: its `with<Adapter>` deserializer is
 used, and when its JSON key is missing, a `default_value` or `default_from`
-annotation applies. Otherwise a missing key fails with `NO_SUCH_FIELD`, unless
+annotation applies. Because `extract_into` is `noexcept`, that deserializer and
+that factory must be `noexcept`; otherwise compilation fails. Otherwise a missing key fails with `NO_SUCH_FIELD`, unless
 the member is optional. A member annotated with `flatten` has no JSON key of
 its own: requesting it by its name reads all of its members from the object,
 and each of its members can also be requested by its JSON key.
@@ -1952,7 +1953,7 @@ struct yes_no {
   static void serialize(simdjson::builder::string_builder &b, const bool &v) {
     b.append_raw(v ? "\"yes\"" : "\"no\"");
   }
-  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) noexcept {
     std::string_view s;
     SIMDJSON_TRY(v.get_string().get(s));
     if (s == "yes") { out = true; return simdjson::SUCCESS; }
