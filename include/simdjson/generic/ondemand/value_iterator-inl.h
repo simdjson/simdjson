@@ -988,7 +988,7 @@ simdjson_inline simdjson_result<bool> value_iterator::is_root_null(bool check_tr
 }
 
 simdjson_warn_unused simdjson_inline error_code value_iterator::skip_child(token_position child_start) noexcept {
-  if (simdjson_likely(_json_iter->depth() <= depth())) { return SUCCESS; }
+  if (_json_iter->depth() <= depth()) { return SUCCESS; }
   if (_json_iter->position() == child_start) { return _json_iter->skip_value(depth()); }
   return _json_iter->skip_partial(depth());
 }
