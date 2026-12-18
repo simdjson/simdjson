@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 
 namespace simdjson {
@@ -443,9 +444,22 @@ inline size_t document_stream::next_batch_start() const noexcept {
 
 // End of the complete documents in [pos, end). Balanced brackets are not
 // enough: On-Demand may skip the ] in `[1,]` as a value. The result is end
-// when every document is complete.
-inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uint32_t *pos, const uint32_t *end) noexcept {
-  uint64_t is_object[16]{}; // one bit per open container, up to depth 1024
+// when every document is complete. The inline bitset covers 1024 levels; a
+// heap bitset is used only when the parser allows more.
+inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uint32_t *pos, const uint32_t *end, size_t max_depth) noexcept {
+  uint64_t inline_bits[16]{};
+  std::unique_ptr<uint64_t[]> extra_bits;
+  uint64_t *is_object = inline_bits;
+  if (max_depth == 0) { max_depth = 1024; }
+  if (max_depth > 1024) {
+    const size_t words = (max_depth + 63) / 64;
+    extra_bits.reset(new (std::nothrow) uint64_t[words]());
+    if (extra_bits) {
+      is_object = extra_bits.get();
+    } else {
+      max_depth = 1024;
+    }
+  }
   size_t depth = 0;
   enum { value, first_value, key, first_key, colon, comma_or_close } expected = value;
   const uint32_t *cut = pos;
@@ -462,7 +476,7 @@ inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uin
         if (c == ',' || c == ':' || c == ']' || c == '}') { return cut; }
         expected = comma_or_close;
         if (c == '[' || c == '{') {
-          if (depth == 1024) { return cut; }
+          if (depth == max_depth) { return cut; }
           const uint64_t bit = uint64_t(1) << (depth % 64);
           is_object[depth / 64] = (c == '{') ? (is_object[depth / 64] | bit) : (is_object[depth / 64] & ~bit);
           depth++;
@@ -502,13 +516,27 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
         last == ',' || last == ':' || last == '[' || last == '{')) {
     return SUCCESS;
   }
-  // Keep every finished document. A comma between documents is not a comma
-  // inside the document before it.
-  const uint32_t *start = end_of_complete_documents(batch, first, end);
-  if (start == end) { return SUCCESS; }
-  if (start == first) { return TAPE_ERROR; }
-  impl.n_structural_indexes = uint32_t(start - first);
-  impl.structural_indexes[impl.n_structural_indexes + 1] = *start; // for truncated_bytes()
+  // A valid tail is the last document. Walk back only while the structural
+  // could still belong to it, and scan the whole batch only when that span
+  // is not finished. A comma between documents is not a comma inside the
+  // document before it.
+  const uint32_t *start = end - 1;
+  for (; start > first; start--) {
+    const uint8_t c = batch[*start];
+    const uint8_t previous = batch[*(start - 1)];
+    if (c != ',' && c != ':' && c != ']' && c != '}' &&
+        previous != '[' && previous != '{' && previous != ',' && previous != ':') {
+      break;
+    }
+  }
+  const size_t max_depth = impl.max_depth();
+  const uint32_t *tail = end_of_complete_documents(batch, start, end, max_depth);
+  if (tail == end) { return SUCCESS; }
+  const uint32_t *cut = (start == first) ? tail : end_of_complete_documents(batch, first, end, max_depth);
+  if (cut == end) { return SUCCESS; }
+  if (cut == first) { return TAPE_ERROR; }
+  impl.n_structural_indexes = uint32_t(cut - first);
+  impl.structural_indexes[impl.n_structural_indexes + 1] = *cut; // for truncated_bytes()
   return SUCCESS;
 }
 

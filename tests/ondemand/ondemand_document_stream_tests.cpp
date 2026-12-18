@@ -1754,6 +1754,36 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // A parser allocated past the default 1024 levels must still return a
+    // finished document nested more deeply than that, then the document after it.
+    bool deep_array_element_respects_parser_depth() {
+        TEST_START();
+        std::string element = "0";
+        for (size_t i = 0; i < 1025; i++) {
+            element.insert(element.begin(), '[');
+            element.push_back(']');
+        }
+        std::string input = "[" + element + ",{}]";
+        padded_string json(input);
+        ondemand::parser parser;
+        ASSERT_SUCCESS(parser.allocate(json.size() + 1024, 2048));
+        ondemand::document_stream stream;
+        ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
+        auto i = stream.begin();
+        ASSERT_TRUE(i != stream.end());
+        ondemand::document_reference doc;
+        ASSERT_SUCCESS((*i).get(doc));
+        ++i;
+        ASSERT_TRUE(i != stream.end());
+        ASSERT_SUCCESS((*i).get(doc));
+        std::string_view raw;
+        ASSERT_SUCCESS(doc.raw_json().get(raw));
+        ASSERT_EQUAL(raw, "{}");
+        ++i;
+        ASSERT_TRUE(i == stream.end());
+        TEST_SUCCEED();
+    }
+
     // raw_json_token() of a value at the end of the last document of a stream
     // is empty. The value after the ':' of an incomplete last document sits at
     // the end of the structural indexes, and the index after it holds the start
@@ -3566,6 +3596,7 @@ bool run() {
             raw_json_of_scalar_documents() &&
             raw_json_ends_on_the_document() &&
             document_before_stray_comma_or_colon() &&
+            deep_array_element_respects_parser_depth() &&
             raw_json_token_in_truncated_last_document() &&
             newline_delimited_agrees_with_default() &&
             stress_data_race() &&
