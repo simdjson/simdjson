@@ -777,6 +777,67 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
+// extract_into: deserialize the members of `out` requested by FieldNames, or
+// all of them when All, looking up their keys in `source` (a document or an
+// object). Requesting a flattened member requests all of its members; they are
+// read from `source`, like the other members.
+template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
+simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+  template for (constexpr auto mem : std::define_static_array(
+      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
+      if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
+      } else if constexpr (!All && requested.found && !has_default<mem>()
+                           && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
+        constexpr std::string_view key{requested.key};
+        if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
+          // For optional fields, a missing key is not an error
+          auto field_result = source.find_field_unordered(key);
+          if (!field_result.error()) {
+            auto error = field_result.get(out.[:mem:]);
+            if (error && error != NO_SUCH_FIELD) {
+              return error;
+            }
+          } else if (field_result.error() != NO_SUCH_FIELD) {
+            return field_result.error();
+          } else {
+            out.[:mem:].reset();
+          }
+        } else {
+          // For required fields (in the requested list), fail if missing
+          SIMDJSON_TRY(source[key].get(out.[:mem:]));
+        }
+      } else if constexpr (All || requested.found) {
+        // A member with a default or a with<Adapter> annotation, or a member
+        // of a requested flattened member: read it as get() would.
+        SIMDJSON_IMPLEMENTATION::ondemand::value field_value;
+        error_code error = NO_SUCH_FIELD;
+        if constexpr (All) {
+          template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
+            if (error == NO_SUCH_FIELD) { error = source.find_field_unordered(std::string_view(key)).get(field_value); }
+          }
+        } else {
+          error = source.find_field_unordered(std::string_view(requested.key)).get(field_value);
+        }
+        if (error == NO_SUCH_FIELD) {
+          if constexpr (!All && concepts::optional_type<decltype(out.[:mem:])> && !has_default<mem>()) {
+            out.[:mem:].reset();
+          } else {
+            SIMDJSON_TRY(on_missing_member<mem>(out.[:mem:]));
+          }
+        } else if (error) {
+          return error;
+        } else {
+          SIMDJSON_TRY(deserialize_member<mem>(field_value, out.[:mem:]));
+        }
+      }
+    }
+  };
+  return SUCCESS;
+}
+
 // Ordered, per-field deserialization: one obj[key] lookup per eligible field
 // (and per alias, until one is found). This is the opt-out path
 // (-DSIMDJSON_DISABLE_KEY_SELECTOR_REFLECTION=1), except for structs with keys

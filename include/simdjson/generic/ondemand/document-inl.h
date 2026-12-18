@@ -636,41 +636,7 @@ simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) &
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
-  // Iterate through all members of T using reflection
-  template for (constexpr auto mem : std::define_static_array(
-      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
-
-    if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
-      // The requested JSON key (the member's JSON key after rename / rename_all,
-      // or one of its aliases) accepted by this member, if any.
-      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
-
-      // Only extract this field if it's in our list of requested fields
-      if constexpr (requested.found) {
-        constexpr std::string_view key{requested.key};
-        // Try to find and extract the field
-        if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
-          // For optional fields, it's ok if they're missing
-          auto field_result = find_field_unordered(key);
-          if (!field_result.error()) {
-            auto error = field_result.get(out.[:mem:]);
-            if (error && error != NO_SUCH_FIELD) {
-              return error;
-            }
-          } else if (field_result.error() != NO_SUCH_FIELD) {
-            return field_result.error();
-          } else {
-            out.[:mem:].reset();
-          }
-        } else {
-          // For required fields (in the requested list), fail if missing
-          SIMDJSON_TRY((*this)[key].get(out.[:mem:]));
-        }
-      }
-    }
-  };
-
-  return SUCCESS;
+  return key_selector_reflection_detail::extract_members<false, FieldNames...>(*this, out);
 }
 
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION

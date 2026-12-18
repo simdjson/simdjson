@@ -1676,8 +1676,12 @@ applying `rename`, `rename_all` and `alias` (see
 A requested name must match exactly one member that can be deserialized: a
 name that matches no member, or only a member marked `skip`,
 `skip_deserializing` or `const`, is a compile-time error. A requested
-member whose JSON key is missing from the document still fails with
-`NO_SUCH_FIELD`, unless the member is optional.
+member is read as `get()` would read it: its `with<Adapter>` deserializer is
+used, and when its JSON key is missing, a `default_value` or `default_from`
+annotation applies. Otherwise a missing key fails with `NO_SUCH_FIELD`, unless
+the member is optional. A member annotated with `flatten` has no JSON key of
+its own: requesting it by its name reads all of its members from the object,
+and each of its members can also be requested by its JSON key.
 
 
 
