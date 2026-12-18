@@ -894,7 +894,7 @@ template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
-                "extract_from: a requested field name does not match any member of T (after rename and alias)");
+                "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';
@@ -902,7 +902,7 @@ void extract_from(string_builder &b, const T &obj) {
   // Iterate through all members of T using reflection
   static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
   template for (constexpr auto mem : members) {
-    if constexpr (std::meta::is_public(mem)) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
       // The requested JSON key (the member's JSON key after rename / rename_all,
       // or one of its aliases) accepted by this member, or nullptr when none is.
       constexpr const char *requested_key = simdjson::detail::requested_json_key<FieldNames...>(mem);

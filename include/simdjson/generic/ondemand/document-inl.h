@@ -634,13 +634,13 @@ template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
-                "extract_into: a requested field name does not match any member of T (after rename and alias)");
+                "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
   // Iterate through all members of T using reflection
   template for (constexpr auto mem : std::define_static_array(
       std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
 
-    if constexpr (!std::meta::is_const(mem) && std::meta::is_public(mem)) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
       // The requested JSON key (the member's JSON key after rename / rename_all,
       // or one of its aliases) accepted by this member, or nullptr when none is.
       constexpr const char *requested_key = simdjson::detail::requested_json_key<FieldNames...>(mem);

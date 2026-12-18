@@ -153,9 +153,14 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   add_dual_compile_test(extract_into_unknown_field)
   set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "extract_into: a requested field name does not match any member")
+    "extract_into: a requested field name does not match")
   add_dual_compile_test(extract_from_unknown_field)
   set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "extract_from: a requested field name does not match any member")
+    "extract_from: a requested field name does not match")
+  # A skipped member cannot be requested, even under its own name.
+  add_dual_compile_test(extract_skipped_field)
+  set_property(TEST extract_skipped_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_skipped_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_(into|from): a requested field name does not match")
 endif()

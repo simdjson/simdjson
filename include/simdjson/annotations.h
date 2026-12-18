@@ -328,6 +328,17 @@ consteval std::vector<std::string_view> json_key_names(std::meta::info entity) {
   return names;
 }
 
+// Whether extract_into (deserializing) or extract_from (serializing) may use
+// data member `mem`: public, not skipped in that direction, and non-const when
+// deserializing.
+consteval bool is_extractable_member(std::meta::info mem, bool deserializing) {
+  if (!std::meta::is_public(mem) || has_annotation(mem, ^^skip_tag)) { return false; }
+  if (deserializing) {
+    return !std::meta::is_const(mem) && !has_annotation(mem, ^^skip_deserializing_tag);
+  }
+  return !has_annotation(mem, ^^skip_serializing_tag);
+}
+
 // The JSON key accepted by data member or enumerator `entity` (its JSON key
 // after rename / rename_all, followed by its aliases) that is one of Requested,
 // or nullptr when none of Requested is accepted by it.
@@ -342,20 +353,22 @@ consteval const char *requested_json_key(std::meta::info entity) {
 }
 
 // True when each of Requested is the JSON key (after rename / rename_all) or an
-// alias of a data member of `type` that the caller can use: public, and also
-// non-const when `requires_mutable` is true.
+// alias of exactly one data member of `type` that is extractable (see
+// is_extractable_member).
 template <constevalutil::fixed_string... Requested>
-consteval bool requested_json_keys_match_members(std::meta::info type, bool requires_mutable) {
+consteval bool requested_json_keys_match_members(std::meta::info type, bool deserializing) {
   std::vector<std::string_view> accepted;
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
-    if (!std::meta::is_public(mem) || (requires_mutable && std::meta::is_const(mem))) { continue; }
+    if (!is_extractable_member(mem, deserializing)) { continue; }
     for (std::string_view name : json_key_names(mem)) { accepted.push_back(name); }
   }
   std::string_view requested[] = {Requested.view()...};
   for (std::string_view name : requested) {
-    bool found = false;
-    for (std::string_view key : accepted) { found = found || (key == name); }
-    if (!found) { return false; }
+    size_t matches = 0;
+    for (std::string_view key : accepted) {
+      if (key == name) { matches++; }
+    }
+    if (matches != 1) { return false; }
   }
   return true;
 }

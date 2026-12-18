@@ -123,6 +123,12 @@ namespace builder_tests {
     [[= simdjson::alias<"handle">]] std::string user_name{};
     int age{};
   };
+
+  // A skipped member renamed onto the key of another member.
+  struct AccountWithSecret {
+    std::string name{};
+    [[= simdjson::skip]] [[= simdjson::rename<"name">]] std::string secret{"hunter2"};
+  };
 #endif
 
   bool test_primitive_types() {
@@ -555,6 +561,27 @@ namespace builder_tests {
       ASSERT_SUCCESS(parser.iterate(padded).get(doc));
       ASSERT_ERROR((doc.extract_into<"make", "model">(car)), NO_SUCH_FIELD);
     }
+
+    // Test 8: A skipped member is never extracted, even when it is renamed
+    // onto the key of another member
+    {
+      auto padded = R"({"name": "ada"})"_padded;
+
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(padded).get(doc));
+      AccountWithSecret account{};
+      ASSERT_SUCCESS(doc.extract_into<"name">(account));
+      ASSERT_EQUAL(account.name, "ada");
+      ASSERT_EQUAL(account.secret, "hunter2");
+
+      ondemand::object obj;
+      ASSERT_SUCCESS(parser.iterate(padded).get(doc));
+      ASSERT_SUCCESS(doc.get_object().get(obj));
+      AccountWithSecret account2{};
+      ASSERT_SUCCESS(obj.extract_into<"name">(account2));
+      ASSERT_EQUAL(account2.name, "ada");
+      ASSERT_EQUAL(account2.secret, "hunter2");
+    }
 #endif
     TEST_SUCCEED();
   }
@@ -749,6 +776,15 @@ namespace builder_tests {
       std::string json;
       ASSERT_SUCCESS((extract_from<"e_mail", "handle">(user).get(json)));
       ASSERT_EQUAL(json, R"({"e_mail":"ada@example.com","user_name":"ada"})");
+    }
+
+    // Test 8: A skipped member is never serialized, even when it is renamed
+    // onto the key of another member
+    {
+      AccountWithSecret account{"ada", "hunter2"};
+      std::string json;
+      ASSERT_SUCCESS((extract_from<"name">(account).get(json)));
+      ASSERT_EQUAL(json, R"({"name":"ada"})");
     }
 #endif
     TEST_SUCCEED();
