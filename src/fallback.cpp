@@ -192,6 +192,26 @@ simdjson_inline bool char_is_ascii_stop(uint8_t c) {
   return char_is_type(c, CHAR_TYPE_ESC_ASCII | CHAR_TYPE_NON_ASCII);
 }
 
+// Whether the bytes up to and including i end with an odd number of backslashes.
+simdjson_inline bool ends_with_odd_backslashes(uint32_t i) {
+  bool odd = false;
+  while (buf[i] == '\\') {
+    odd = !odd;
+    if (i == 0) { break; }
+    i--;
+  }
+  return odd;
+}
+
+// As in json_scanner.h, a scalar or a quote starts a token only after an
+// operator, white space or an unescaped quote.
+simdjson_inline bool follows_token_end() {
+  if (idx == 0) { return true; }
+  const uint8_t c = buf[idx - 1];
+  if (char_is_space_or_operator(c)) { return true; }
+  return c == '"' && (idx < 2 || !ends_with_odd_backslashes(idx - 2));
+}
+
 // Returns true if the string is unclosed.
 simdjson_inline bool validate_string() {
   idx++; // skip first quote
@@ -205,11 +225,12 @@ simdjson_inline bool validate_string() {
       return false;
     }
     if (buf[idx] == '\\') {
+      if (idx + 1 < len && buf[idx + 1] < 0x20) { error = UNESCAPED_CHARS; unescaped_chars = true; }
       idx += 2;
     } else if (simdjson_unlikely(buf[idx] & 0x80)) {
       validate_utf8_character();
     } else {
-      if (buf[idx] < 0x20) { error = UNESCAPED_CHARS; }
+      if (buf[idx] < 0x20) { error = UNESCAPED_CHARS; unescaped_chars = true; }
       idx++;
     }
   }
@@ -222,36 +243,23 @@ simdjson_inline bool validate_string() {
 //
 simdjson_warn_unused simdjson_inline error_code scan() {
   bool unclosed_string = false;
-  // Whether the previous character ends a token (an operator, white space or
-  // a quote): the start of the buffer counts as one. A scalar character, and
-  // the quote that opens a string, start a token only in that position, which
-  // is the rule the SIMD kernels apply (see json_scanner.h). Without it,
-  // `1"a"` would be indexed here as the two tokens `1` and `"a"`, so
-  // parse_many() and iterate_many() would report two documents where the SIMD
-  // kernels report NUMBER_ERROR for the single invalid document `1"a"`.
-  bool follows_token_end = true;
   for (;idx<len;idx++) {
     do {
       if (!char_is_space(buf[idx])) { break; }
       idx++;
-      follows_token_end = true;
     } while (idx < len);
     if (idx >= len) { break; }
     // String
     if (buf[idx] == '"') {
       uint32_t *const before_string = next_structural_index;
+      const bool starts_token = follows_token_end();
       add_structural();
       if (validate_string()) { unclosed_string = true; break; }
-      // A string that does not close keeps its index even when it follows a
-      // scalar: the truncation code below drops the batch's unclosed string by
-      // that index. (json_structural_indexer.h has no index to drop there and
-      // recovers the quote in drop_json_sequence_unclosed_string.)
-      if (!follows_token_end) { next_structural_index = before_string; }
-      follows_token_end = true;
+      // An unclosed string keeps its index: the truncation below drops it.
+      if (!starts_token) { next_structural_index = before_string; }
     // Operator
     } else if (char_is_operator(buf[idx])) {
       add_structural();
-      follows_token_end = true;
     // Primitive or invalid character (invalid characters will be checked in stage 2)
     } else {
       // Anything else, add the structural and go until we find the next one.
@@ -260,12 +268,13 @@ simdjson_warn_unused simdjson_inline error_code scan() {
       // rather than being absorbed into a single primitive run, and on '"'
       // so that an unclosed string still reaches validate_string(). Neither
       // can occur inside a valid primitive.
-      if (follows_token_end) { add_structural(); }
+      if (follows_token_end()) { add_structural(); }
+      // As in the SIMD kernels, an odd run of backslashes escapes a quote
+      // even outside a string.
       while (idx+1<len && !char_is_space_or_operator(buf[idx+1]) &&
-             buf[idx+1] != 0x1e && buf[idx+1] != '"') {
+             buf[idx+1] != 0x1e && (buf[idx+1] != '"' || ends_with_odd_backslashes(idx))) {
         idx++;
       };
-      follows_token_end = false;
     }
   }
   // We pad beyond.
@@ -275,8 +284,10 @@ simdjson_warn_unused simdjson_inline error_code scan() {
   next_structural_index[1] = len;
   next_structural_index[2] = 0;
   parser.n_structural_indexes = uint32_t(next_structural_index - parser.structural_indexes.get());
-  if (simdjson_unlikely(parser.n_structural_indexes == 0)) { return EMPTY; }
   parser.next_structural_index = 0;
+  // As in json_structural_indexer.h, before any truncation can discard it.
+  if (simdjson_unlikely(unescaped_chars)) { return UNESCAPED_CHARS; }
+  if (simdjson_unlikely(parser.n_structural_indexes == 0)) { return EMPTY; }
   if (partial == stage1_mode::streaming_partial) {
     if(unclosed_string) {
       parser.n_structural_indexes--;
@@ -415,6 +426,7 @@ private:
   uint32_t len;
   uint32_t idx{0};
   error_code error{SUCCESS};
+  bool unescaped_chars{false};
   stage1_mode partial;
 }; // structural_scanner
 
