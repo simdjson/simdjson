@@ -642,12 +642,12 @@ simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) &
 
     if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
       // The requested JSON key (the member's JSON key after rename / rename_all,
-      // or one of its aliases) accepted by this member, or nullptr when none is.
-      constexpr const char *requested_key = simdjson::detail::requested_json_key<FieldNames...>(mem);
+      // or one of its aliases) accepted by this member, if any.
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
 
       // Only extract this field if it's in our list of requested fields
-      if constexpr (requested_key != nullptr) {
-        constexpr std::string_view key{requested_key};
+      if constexpr (requested.found) {
+        constexpr std::string_view key{requested.key};
         // Try to find and extract the field
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, it's ok if they're missing

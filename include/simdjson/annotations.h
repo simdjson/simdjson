@@ -340,16 +340,22 @@ consteval bool is_extractable_member(std::meta::info mem, bool deserializing) {
 }
 
 // The JSON key accepted by data member or enumerator `entity` (its JSON key
-// after rename / rename_all, followed by its aliases) that is one of Requested,
-// or nullptr when none of Requested is accepted by it.
+// after rename / rename_all, followed by its aliases) that is one of Requested.
+// `found` is a separate flag: with -fsanitize=undefined, GCC does not accept a
+// comparison of `key` with nullptr in a constant expression.
+struct requested_key_result {
+  bool found;
+  const char *key;
+};
+
 template <constevalutil::fixed_string... Requested>
-consteval const char *requested_json_key(std::meta::info entity) {
+consteval requested_key_result requested_json_key(std::meta::info entity) {
   for (std::string_view name : json_key_names(entity)) {
     if (((name == Requested.view()) || ...)) {
-      return std::define_static_string(name);
+      return {true, std::define_static_string(name)};
     }
   }
-  return nullptr;
+  return {false, nullptr};
 }
 
 // True when each of Requested is the JSON key (after rename / rename_all) or an

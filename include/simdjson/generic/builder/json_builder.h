@@ -904,11 +904,11 @@ void extract_from(string_builder &b, const T &obj) {
   template for (constexpr auto mem : members) {
     if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
       // The requested JSON key (the member's JSON key after rename / rename_all,
-      // or one of its aliases) accepted by this member, or nullptr when none is.
-      constexpr const char *requested_key = simdjson::detail::requested_json_key<FieldNames...>(mem);
+      // or one of its aliases) accepted by this member, if any.
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
 
       // Only serialize this field if it's in our list of requested fields
-      if constexpr (requested_key != nullptr) {
+      if constexpr (requested.found) {
         static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
         static constexpr auto first_key = std::define_static_string(
             constevalutil::consteval_to_quoted_escaped(key) + ":");
