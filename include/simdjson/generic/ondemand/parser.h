@@ -504,6 +504,13 @@ private:
   simdjson_warn_unused simdjson_inline error_code visit_one_pass(const uint8_t *buf, size_t len, V &visitor, bool &visitor_failed);
   /** @private [for benchmarking access] The implementation to use */
   std::unique_ptr<simdjson::internal::dom_parser_implementation> implementation{};
+  /**
+   * Stray punctuation after the complete documents of the last stream batch.
+   * SUCCESS when there is none. An allocation failure is not recorded here.
+   */
+  error_code invalid_tail_error{SUCCESS};
+  /** Offset of invalid_tail_error within that batch. */
+  uint32_t invalid_tail_offset{0};
   size_t _capacity{0};
   size_t _max_capacity;
   size_t _max_depth{DEFAULT_MAX_DEPTH};

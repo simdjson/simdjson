@@ -1700,6 +1700,181 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // A finished document before a stray comma or colon stays in the stream.
+    // The punctuation is reported on its own, not glued onto that document.
+    bool document_before_stray_comma_or_colon() {
+        TEST_START();
+        struct test_case {
+            stream_format format;
+            std::string input;
+            std::vector<std::string_view> expected;
+            std::string_view error_source; // empty when the stream ends cleanly
+        };
+        const std::vector<test_case> cases = {
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2},)",
+             {R"({"ok":1})", R"({"ok":2})"}, ","},
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2}:)",
+             {R"({"ok":1})", R"({"ok":2})"}, ":"},
+            {stream_format::whitespace_delimited, R"({"a":1},{"b":2},)",
+             {R"({"a":1})"}, R"(,{"b":2},)"},
+            {stream_format::whitespace_delimited, R"({"a":1},{"b":2}:)",
+             {R"({"a":1})"}, R"(,{"b":2}:)"},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2}:)",
+             {R"({"a":1})", R"({"b":2})"}, ":"},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2},)",
+             {R"({"a":1})", R"({"b":2})"}, ""},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2})",
+             {R"({"a":1})", R"({"b":2})"}, ""},
+            {stream_format::whitespace_delimited, R"({"ok":1} {"ok":2})",
+             {R"({"ok":1})", R"({"ok":2})"}, ""},
+        };
+        for (const auto &c : cases) {
+            padded_string json(c.input);
+            ondemand::parser parser;
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS( parser.iterate_many(json, ondemand::DEFAULT_BATCH_SIZE, c.format).get(stream) );
+            auto i = stream.begin();
+            for (std::string_view want : c.expected) {
+                ASSERT_TRUE( i != stream.end() );
+                ondemand::document_reference doc;
+                ASSERT_SUCCESS( (*i).get(doc) );
+                std::string_view raw;
+                ASSERT_SUCCESS( doc.raw_json().get(raw) );
+                ASSERT_EQUAL( raw, want );
+                ++i;
+            }
+            if (!c.error_source.empty()) {
+                ASSERT_TRUE( i != stream.end() );
+                ASSERT_ERROR( i.error(), TAPE_ERROR );
+                ASSERT_EQUAL( i.source(), c.error_source );
+                ++i;
+            }
+            ASSERT_TRUE( i == stream.end() );
+        }
+        TEST_SUCCEED();
+    }
+
+    // A stray colon before another value is not a document, including when a
+    // batch boundary falls on it and the next batch ends in an ordinary object.
+    bool stray_colon_is_not_a_document() {
+        TEST_START();
+        struct test_case {
+            stream_format format;
+            std::string input;
+            size_t batch_size;
+            std::vector<std::string_view> expected;
+        };
+        std::string sequence;
+        for (int n = 0; n < 3; n++) { sequence += "\x1e{\"a\":1}\n"; }
+        sequence += ':';
+        sequence += "\x1e{\"b\":2}\n";
+        const std::vector<test_case> cases = {
+            {stream_format::comma_delimited,
+             R"({"a":1},{"a":1},{"a":1},{"a":1}:{"b":2})", 32,
+             {R"({"a":1})", R"({"a":1})", R"({"a":1})", R"({"a":1})"}},
+            {stream_format::comma_delimited,
+             R"({"a":1},{"a":1},{"a":1},:{"b":2},{"c":4})", 32,
+             {R"({"a":1})", R"({"a":1})", R"({"a":1})"}},
+            {stream_format::comma_delimited, R"({"a":1}:{"b":2})", 1000000,
+             {R"({"a":1})"}},
+            {stream_format::comma_delimited, R"({"a":1},{"b":2}:{"c":3})", 1000000,
+             {R"({"a":1})", R"({"b":2})"}},
+            {stream_format::json_sequence, sequence, 32,
+             {R"({"a":1})", R"({"a":1})", R"({"a":1})"}},
+        };
+        const bool threaded_modes[] = {
+            false
+#ifdef SIMDJSON_THREADS_ENABLED
+            , true
+#endif
+        };
+        for (bool threaded : threaded_modes) {
+            for (const auto &c : cases) {
+                padded_string json(c.input);
+                ondemand::parser parser;
+                parser.threaded = threaded;
+                ondemand::document_stream stream;
+                ASSERT_SUCCESS(parser.iterate_many(json, c.batch_size, c.format).get(stream));
+                auto i = stream.begin();
+                for (std::string_view want : c.expected) {
+                    ASSERT_TRUE(i != stream.end());
+                    ondemand::document_reference doc;
+                    ASSERT_SUCCESS((*i).get(doc));
+                    std::string_view raw;
+                    ASSERT_SUCCESS(doc.raw_json().get(raw));
+                    ASSERT_EQUAL(raw, want);
+                    ++i;
+                }
+                ASSERT_TRUE(i != stream.end());
+                ASSERT_ERROR(i.error(), TAPE_ERROR);
+                ASSERT_TRUE(!i.source().empty() && i.source().front() == ':');
+                ++i;
+                ASSERT_TRUE(i == stream.end());
+            }
+        }
+        TEST_SUCCEED();
+    }
+
+    // A parser allocated past the default 1024 levels must still return a
+    // finished document nested more deeply than that, then the document after it.
+    bool deep_array_element_respects_parser_depth() {
+        TEST_START();
+        for (size_t levels : {size_t(1025), size_t(5000)}) {
+            std::string element = "0";
+            for (size_t i = 0; i < levels; i++) {
+                element.insert(element.begin(), '[');
+                element.push_back(']');
+            }
+            std::string input = "[" + element + ",{}]";
+            padded_string json(input);
+            ondemand::parser parser;
+            ASSERT_SUCCESS(parser.allocate(json.size() + 1024, levels + 8));
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
+            auto i = stream.begin();
+            ASSERT_TRUE(i != stream.end());
+            ondemand::document_reference doc;
+            ASSERT_SUCCESS((*i).get(doc));
+            ++i;
+            ASSERT_TRUE(i != stream.end());
+            ASSERT_SUCCESS((*i).get(doc));
+            std::string_view raw;
+            ASSERT_SUCCESS(doc.raw_json().get(raw));
+            ASSERT_EQUAL(raw, "{}");
+            ++i;
+            ASSERT_TRUE(i == stream.end());
+        }
+        TEST_SUCCEED();
+    }
+
+    // max_depth is a development check. A smaller value must not drop a valid
+    // deeper document from a release stream, and a large value must still
+    // parse a shallow array.
+    bool small_max_depth_keeps_nested_document() {
+        TEST_START();
+        padded_string json(std::string("[{},[[[0]]]]"));
+        ondemand::parser parser;
+        ASSERT_SUCCESS(parser.allocate(4096, 2));
+        ondemand::document_stream stream;
+        ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
+        auto i = stream.begin();
+        ASSERT_TRUE(i != stream.end());
+        ondemand::document_reference doc;
+        ASSERT_SUCCESS((*i).get(doc));
+        std::string_view raw;
+        ASSERT_SUCCESS(doc.raw_json().get(raw));
+        ASSERT_EQUAL(raw, "{}");
+        ++i;
+        ASSERT_TRUE(i != stream.end());
+        ASSERT_SUCCESS((*i).get(doc));
+        ASSERT_SUCCESS(doc.raw_json().get(raw));
+        ASSERT_EQUAL(raw, "[[[0]]]");
+        ++i;
+        ASSERT_TRUE(i == stream.end());
+        ASSERT_EQUAL(stream.truncated_bytes(), 0);
+        TEST_SUCCEED();
+    }
+
     // raw_json_token() of a value at the end of the last document of a stream
     // is empty. The value after the ':' of an incomplete last document sits at
     // the end of the structural indexes, and the index after it holds the start
@@ -3511,6 +3686,10 @@ bool run() {
             newline_delimited_scalars() &&
             raw_json_of_scalar_documents() &&
             raw_json_ends_on_the_document() &&
+            document_before_stray_comma_or_colon() &&
+            stray_colon_is_not_a_document() &&
+            deep_array_element_respects_parser_depth() &&
+            small_max_depth_keeps_nested_document() &&
             raw_json_token_in_truncated_last_document() &&
             newline_delimited_agrees_with_default() &&
             stress_data_race() &&
