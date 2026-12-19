@@ -58,6 +58,10 @@ struct fixed_string {
 
     consteval bool operator==(const fixed_string&) const noexcept = default;
 };
+// Deduction guide: rename<"x"> and alias<"x"> deduce N from the literal, and
+// GCC's -Wctad-maybe-unsupported (on in developer builds) wants it spelled out.
+template <size_t N>
+fixed_string(const char (&)[N]) -> fixed_string<N>;
 
 /**
  * Naming conventions for simdjson::rename_all, mirroring serde's rename_all.
