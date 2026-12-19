@@ -219,6 +219,76 @@ namespace document_stream_tests {
     simdjson::get_active_implementation() = active;
     return true;
   }
+  bool scalar_followed_by_string_is_one_document() {
+    std::cout << "Running " << __func__ << std::endl;
+    // `1"a"` is one invalid document, not the documents `1` and `"a"`.
+    const std::string documents[] = {"1\"a\"", "1\"a\" ", "1\"a\"2", "1\x1e", "0\x1e "};
+    const simdjson::stream_format formats[] = {
+        simdjson::stream_format::whitespace_delimited,
+        simdjson::stream_format::newline_delimited,
+        simdjson::stream_format::comma_delimited};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const std::string &document : documents) {
+        const simdjson::padded_string input(document);
+        for (const simdjson::stream_format format : formats) {
+          simdjson::dom::parser parser;
+          simdjson::dom::document_stream stream;
+          ASSERT_SUCCESS(parser.parse_many(input, 1000000, format).get(stream));
+          size_t count = 0;
+          simdjson::error_code error = simdjson::SUCCESS;
+          for (auto i = stream.begin(); i != stream.end(); ++i) {
+            simdjson::dom::element value;
+            error = (*i).get(value);
+            if (error) { break; }
+            count++;
+          }
+          ASSERT_EQUAL(count, 0);
+          ASSERT_ERROR(error, simdjson::NUMBER_ERROR);
+        }
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
+  bool stream_error_same_on_every_kernel() {
+    std::cout << "Running " << __func__ << std::endl;
+    struct test_case {
+      std::string input;
+      simdjson::stream_format format;
+      simdjson::error_code expected;
+    };
+    const test_case cases[] = {
+        {std::string("[true\"[\x1e[1,2]\"\x1e,null"), simdjson::stream_format::json_sequence, simdjson::UNESCAPED_CHARS},
+        {"\\\"b c\"}", simdjson::stream_format::whitespace_delimited, simdjson::TAPE_ERROR},
+        {"\\\"b c\"}", simdjson::stream_format::comma_delimited, simdjson::TAPE_ERROR},
+        {",true{\"\\\x1e", simdjson::stream_format::comma_delimited, simdjson::UNESCAPED_CHARS},
+        {"\"a\\\n\"", simdjson::stream_format::whitespace_delimited, simdjson::UNESCAPED_CHARS}};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const test_case &c : cases) {
+        const simdjson::padded_string input(c.input);
+        simdjson::dom::parser parser;
+        simdjson::dom::document_stream stream;
+        ASSERT_SUCCESS(parser.parse_many(input, 1000000, c.format).get(stream));
+        simdjson::error_code error = simdjson::SUCCESS;
+        for (auto i = stream.begin(); i != stream.end(); ++i) {
+          simdjson::dom::element value;
+          error = (*i).get(value);
+          if (error) { break; }
+        }
+        ASSERT_ERROR(error, c.expected);
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
   bool white_space_before_document_cut_by_comma_delimited_batch() {
     std::cout << "Running " << __func__ << std::endl;
     std::string quoted = "\"";
@@ -2714,6 +2784,8 @@ namespace document_stream_tests {
            stress_data_race_with_error() &&
            whitespace_only_middle_batch() &&
            white_space_before_string_cut_by_batch() &&
+           scalar_followed_by_string_is_one_document() &&
+           stream_error_same_on_every_kernel() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&
