@@ -174,7 +174,9 @@ else()
       -Werror -Wall -Wextra -Weffc++ -Wsign-compare -Wshadow -Wwrite-strings
       -Wpointer-arith -Winit-self -Wconversion -Wno-sign-conversion
   )
-  if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20)
+  # With static reflection the C++26 mode comes from -std=c++26, not from
+  # CMAKE_CXX_STANDARD, so check both.
+  if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20 OR SIMDJSON_STATIC_REFLECTION_ENABLED)
     target_compile_options(simdjson-internal-flags INTERFACE -Wctad-maybe-unsupported)
   endif()
   if(NOT SIMDJSON_EXCEPTIONS)
