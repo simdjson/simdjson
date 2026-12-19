@@ -5,6 +5,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <queue>
 #include <string>
 #include <vector>
 
@@ -31,17 +32,17 @@ struct Feature {
 };
 
 struct Product {
-  std::map<std::string, std::vector<std::optional<Feature>>> features{};
+  std::map<std::string, std::queue<std::vector<std::optional<Feature>>>> features{};
 };
 
 int main() {
-  auto json = R"({"features":{"a":[{"enabled":"yes","next":null}]}})"_padded;
+  auto json = R"({"features":{"a":[[{"enabled":"yes","next":null}]]}})"_padded;
   ondemand::parser parser;
   ondemand::document doc;
   if (parser.iterate(json).get(doc)) { return 1; }
   Product product{};
   auto error = doc.extract_into<"features">(product);
-  return (error == SUCCESS && product.features["a"][0]->enabled) ? 0 : 1;
+  return (error == SUCCESS && product.features["a"].front()[0]->enabled) ? 0 : 1;
 }
 
 #else

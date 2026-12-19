@@ -821,7 +821,10 @@ consteval bool type_hooks_are_noexcept() {
     return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
   } else if constexpr (concepts::string_view_keyed_map<T>) {
     return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T> || concepts::appendable_containers<T>) {
+  } else if constexpr (concepts::appendable_containers<T>) {
+    // Not necessarily a range: e.g., std::queue and std::stack.
+    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
+  } else if constexpr (concepts::container_but_not_string<T>) {
     return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
   } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, SIMDJSON_IMPLEMENTATION::ondemand::value>) {
     bool hooks_noexcept = true;

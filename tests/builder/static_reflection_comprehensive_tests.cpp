@@ -4,6 +4,8 @@
 #include <string_view>
 #include <vector>
 #include <list>
+#include <queue>
+#include <stack>
 #include <set>
 #include <map>
 #include <optional>
@@ -14,6 +16,13 @@ using namespace simdjson;
 namespace builder_tests {
 
 #if SIMDJSON_STATIC_REFLECTION
+  // Containers that are not ranges
+  struct WithContainerAdapters {
+    std::queue<int> queue{};
+    std::stack<int> stack{};
+    std::priority_queue<int> priority_queue{};
+  };
+
   // Custom type for testing tag_invoke with extract_into
   struct Price {
     double amount{};
@@ -581,6 +590,22 @@ namespace builder_tests {
       ASSERT_SUCCESS(obj.extract_into<"name">(account2));
       ASSERT_EQUAL(account2.name, "ada");
       ASSERT_EQUAL(account2.secret, "hunter2");
+    }
+
+    // Test 9: Container adapters (std::queue, etc.) have no iterators
+    {
+      auto padded = R"({"queue": [1, 2], "stack": [3, 4], "priority_queue": [5, 7, 6]})"_padded;
+
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(padded).get(doc));
+      WithContainerAdapters adapters{};
+      ASSERT_SUCCESS(doc.extract_into<"queue", "stack", "priority_queue">(adapters));
+      ASSERT_EQUAL(adapters.queue.size(), 2);
+      ASSERT_EQUAL(adapters.queue.front(), 1);
+      ASSERT_EQUAL(adapters.stack.size(), 2);
+      ASSERT_EQUAL(adapters.stack.top(), 4);
+      ASSERT_EQUAL(adapters.priority_queue.size(), 3);
+      ASSERT_EQUAL(adapters.priority_queue.top(), 7);
     }
 #endif
     TEST_SUCCEED();
