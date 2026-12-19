@@ -724,6 +724,47 @@ bool extract_annotations_test() {
   TEST_SUCCEED();
 }
 
+struct AliasedDefault {
+  [[= simdjson::default_value]] [[= simdjson::alias<"p">]] int port = 8080;
+  [[= simdjson::alias<"h">]] std::string host{};
+  [[= simdjson::alias<"n">]] std::optional<int> note{};
+};
+
+bool extract_alias_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  // A requested member is looked up under all of its keys, as get() does.
+  AliasedDefault a;
+  ASSERT_SUCCESS((extract_as<"port", "host", "note">(R"({"p":1,"h":"x","n":2})", a)));
+  ASSERT_EQUAL(a.port, 1);
+  ASSERT_EQUAL(a.host, "x");
+  ASSERT_EQUAL(*a.note, 2);
+  // Requested by an alias, present under the JSON key.
+  AliasedDefault b;
+  ASSERT_SUCCESS((extract_as<"p", "h">(R"({"port":3,"host":"y"})", b)));
+  ASSERT_EQUAL(b.port, 3);
+  ASSERT_EQUAL(b.host, "y");
+  // Two names of the same member.
+  AliasedDefault c;
+  ASSERT_SUCCESS((extract_as<"port", "p", "host", "h">(R"({"p":4,"h":"z"})", c)));
+  ASSERT_EQUAL(c.port, 4);
+  ASSERT_EQUAL(c.host, "z");
+  // No key is present.
+  AliasedDefault d;
+  ASSERT_SUCCESS((extract_as<"port">(R"({})", d)));
+  ASSERT_EQUAL(d.port, 8080);
+  ASSERT_ERROR((extract_as<"host">(R"({"p":1})", d)), simdjson::NO_SUCH_FIELD);
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::padded_string empty(std::string_view("{}"));
+  ASSERT_SUCCESS(parser.iterate(empty).get(doc));
+  d.note = 5;
+  ASSERT_SUCCESS(doc.extract_into<"note">(d));
+  ASSERT_FALSE(d.note.has_value());
+#endif
+  TEST_SUCCEED();
+}
+
 bool extract_flatten_test() {
   TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
@@ -887,6 +928,7 @@ bool run_all() {
       && flatten_deserialize_test()
       && flatten_deny_unknown_fields_test()
       && extract_annotations_test()
+      && extract_alias_test()
       && extract_flatten_test()
       && extract_flatten_member_key_test()
       && default_replaces_container_test()

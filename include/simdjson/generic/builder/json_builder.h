@@ -301,6 +301,14 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
   }
 }
 
+// True when T can be flattened: a structure serialized member by member.
+template <class T>
+constexpr bool flattenable_type =
+    !concepts::container_but_not_string<T> && !concepts::string_view_keyed_map<T> &&
+    !concepts::appendable_containers<T> && !concepts::optional_type<T> &&
+    !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
+    !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
+
 // Write the "key":value pairs of the members of t (without the braces), each
 // preceded by a comma unless it is the first one. The members of a member
 // annotated with flatten are written in its place.
@@ -316,10 +324,7 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
         if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
           static_assert(std::meta::is_class_type(simdjson::detail::flattened_type(dm)));
           using flattened = std::remove_cvref_t<decltype(t.[:dm:])>;
-          static_assert(!concepts::container_but_not_string<flattened> && !concepts::string_view_keyed_map<flattened> &&
-                        !concepts::appendable_containers<flattened> && !concepts::optional_type<flattened> &&
-                        !concepts::smart_pointer<flattened> && !std::is_same_v<flattened, std::string> &&
-                        !std::is_same_v<flattened, std::string_view> && !require_custom_serialization<flattened>,
+          static_assert(flattenable_type<flattened>,
                         "simdjson::flatten requires a member whose type is a structure serialized member by member");
           atom_fields(w, t.[:dm:], first);
         } else {
@@ -904,6 +909,8 @@ simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first)
       constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
 
       if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        static_assert(flattenable_type<std::remove_cvref_t<decltype(obj.[:mem:])>>,
+                      "simdjson::flatten requires a member whose type is a structure serialized member by member");
         if (should_serialize<mem>(obj.[:mem:])) {
           if constexpr (requested.found) {
             atom_fields(w, obj.[:mem:], first);

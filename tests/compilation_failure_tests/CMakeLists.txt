@@ -169,4 +169,18 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_into_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_into_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "extract_into is noexcept")
+  # The same applies to the structures nested in a requested member.
+  add_dual_compile_test(extract_into_nested_throwing_adapter)
+  set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into is noexcept")
+  # A flattened member must be a structure read or written member by member.
+  add_dual_compile_test(extract_into_flatten_string)
+  set_property(TEST extract_into_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member whose type is a structure deserialized")
+  add_dual_compile_test(extract_from_flatten_string)
+  set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member whose type is a structure serialized")
 endif()
