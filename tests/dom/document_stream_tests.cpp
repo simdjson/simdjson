@@ -219,6 +219,76 @@ namespace document_stream_tests {
     simdjson::get_active_implementation() = active;
     return true;
   }
+  bool scalar_followed_by_string_is_one_document() {
+    std::cout << "Running " << __func__ << std::endl;
+    // `1"a"` is one invalid document, not the documents `1` and `"a"`.
+    const std::string documents[] = {"1\"a\"", "1\"a\" ", "1\"a\"2", "1\x1e", "0\x1e "};
+    const simdjson::stream_format formats[] = {
+        simdjson::stream_format::whitespace_delimited,
+        simdjson::stream_format::newline_delimited,
+        simdjson::stream_format::comma_delimited};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const std::string &document : documents) {
+        const simdjson::padded_string input(document);
+        for (const simdjson::stream_format format : formats) {
+          simdjson::dom::parser parser;
+          simdjson::dom::document_stream stream;
+          ASSERT_SUCCESS(parser.parse_many(input, 1000000, format).get(stream));
+          size_t count = 0;
+          simdjson::error_code error = simdjson::SUCCESS;
+          for (auto i = stream.begin(); i != stream.end(); ++i) {
+            simdjson::dom::element value;
+            error = (*i).get(value);
+            if (error) { break; }
+            count++;
+          }
+          ASSERT_EQUAL(count, 0);
+          ASSERT_ERROR(error, simdjson::NUMBER_ERROR);
+        }
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
+  bool stream_error_same_on_every_kernel() {
+    std::cout << "Running " << __func__ << std::endl;
+    struct test_case {
+      std::string input;
+      simdjson::stream_format format;
+      simdjson::error_code expected;
+    };
+    const test_case cases[] = {
+        {std::string("[true\"[\x1e[1,2]\"\x1e,null"), simdjson::stream_format::json_sequence, simdjson::UNESCAPED_CHARS},
+        {"\\\"b c\"}", simdjson::stream_format::whitespace_delimited, simdjson::TAPE_ERROR},
+        {"\\\"b c\"}", simdjson::stream_format::comma_delimited, simdjson::TAPE_ERROR},
+        {",true{\"\\\x1e", simdjson::stream_format::comma_delimited, simdjson::UNESCAPED_CHARS},
+        {"\"a\\\n\"", simdjson::stream_format::whitespace_delimited, simdjson::UNESCAPED_CHARS}};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const test_case &c : cases) {
+        const simdjson::padded_string input(c.input);
+        simdjson::dom::parser parser;
+        simdjson::dom::document_stream stream;
+        ASSERT_SUCCESS(parser.parse_many(input, 1000000, c.format).get(stream));
+        simdjson::error_code error = simdjson::SUCCESS;
+        for (auto i = stream.begin(); i != stream.end(); ++i) {
+          simdjson::dom::element value;
+          error = (*i).get(value);
+          if (error) { break; }
+        }
+        ASSERT_ERROR(error, c.expected);
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
   bool white_space_before_document_cut_by_comma_delimited_batch() {
     std::cout << "Running " << __func__ << std::endl;
     std::string quoted = "\"";
@@ -2687,8 +2757,144 @@ namespace document_stream_tests {
     return true;
   }
 
+  // Fallback stage 1 used to treat every short UTF-8 sequence as cut off
+  // whenever the batch was streaming. A byte already in the batch must be a
+  // continuation. A sequence that stops after valid continuations still waits
+  // for the next batch.
+  bool fallback_stream_rejects_bad_utf8_at_end() {
+    std::cout << "Running " << __func__ << std::endl;
+    const simdjson::implementation *fallback =
+        simdjson::get_available_implementations()["fallback"];
+    if (!fallback || !fallback->supported_by_runtime_system()) { return true; }
+    struct restore_active {
+      const simdjson::implementation *saved;
+      ~restore_active() { simdjson::get_active_implementation() = saved; }
+    } restore{simdjson::get_active_implementation()};
+    simdjson::get_active_implementation() = fallback;
+
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xE2\""));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xF0\x9F\""));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    {
+      simdjson::padded_string json(std::string("\"\xE2x"));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      ASSERT_ITERATE_ERROR(stream, simdjson::UTF8_ERROR);
+    }
+    // The euro sign is cut after two valid bytes. The earlier object remains.
+    {
+      simdjson::padded_string json(std::string("{\"ok\":1}\n\"\xE2\x82"));
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        ASSERT_SUCCESS(doc.get(element));
+        count++;
+      }
+      ASSERT_EQUAL(count, 1);
+    }
+    // Same euro sign, split across a batch boundary, then closed.
+    {
+      const size_t batch = 64;
+      std::string head = "{\"ok\":1}\n\"";
+      std::string text = head;
+      text.append(batch - head.size() - 2, 'x');
+      text.append("\xE2\x82\xAC\"");
+      simdjson::padded_string json(text);
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        ASSERT_SUCCESS(doc.get(element));
+        if (count == 1) {
+          std::string_view value;
+          ASSERT_SUCCESS(element.get(value));
+          ASSERT_TRUE(value.size() >= 3 &&
+                      value.substr(value.size() - 3) == "\xE2\x82\xAC");
+        }
+        count++;
+      }
+      ASSERT_EQUAL(count, 2);
+    }
+    // The bad byte is the last byte of a later batch. The character still
+    // extends past that batch.
+    {
+      const size_t batch = 32;
+      std::string text(batch, ' ');
+      text.replace(0, 8, "{\"ok\":1}");
+      text.push_back('"');
+      text.append(29, 'x');
+      text.push_back('\xE2');
+      text.push_back('A');
+      text.append("zzz {\"b\":2}");
+      simdjson::padded_string json(text);
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch).get(stream));
+      size_t count = 0;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        auto err = doc.get(element);
+        if (count == 0) {
+          ASSERT_SUCCESS(err);
+        } else {
+          ASSERT_ERROR(err, simdjson::UTF8_ERROR);
+        }
+        count++;
+      }
+      ASSERT_EQUAL(count, 2);
+    }
+    return true;
+  }
+
+  // A partial batch must not drop a mismatched document that ends at a root
+  // comma. The next batch starts after that comma, so the document would
+  // otherwise never be parsed.
+  bool comma_delimited_partial_reports_mismatched_brackets() {
+    std::cout << "Running " << __func__ << std::endl;
+    const std::string prefix = R"({"a":1},{"b":2},{"c":3},{"d":4},{],)";
+    const std::string body = prefix + R"({"e":5})";
+    const auto json = simdjson::padded_string(body);
+    for (size_t batch_size : {prefix.size(), size_t(100000)}) {
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch_size, simdjson::stream_format::comma_delimited).get(stream));
+      size_t objects = 0;
+      bool saw_error = false;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        if (doc.get(element)) { saw_error = true; break; }
+        objects++;
+      }
+      if (!saw_error || objects != 4) {
+        std::cerr << "batch " << batch_size << ": objects " << objects
+                  << " error " << saw_error << std::endl;
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool run() {
-    return move_started_stream() &&
+    return fallback_stream_rejects_bad_utf8_at_end() &&
+           comma_delimited_partial_reports_mismatched_brackets() &&
+           move_started_stream() &&
            stream_does_not_read_past_batch() &&
            json_sequence_tests() &&
            scalar_at_window_boundary() &&
@@ -2714,6 +2920,8 @@ namespace document_stream_tests {
            stress_data_race_with_error() &&
            whitespace_only_middle_batch() &&
            white_space_before_string_cut_by_batch() &&
+           scalar_followed_by_string_is_one_document() &&
+           stream_error_same_on_every_kernel() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&
