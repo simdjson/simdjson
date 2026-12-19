@@ -8,6 +8,7 @@
 #include "simdjson/dom/fractured_json.h"
 #include "simdjson/internal/tape_type.h"
 
+#include <cstdint>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -19,7 +20,7 @@ namespace internal {
 /**
  * Layout mode for fractured JSON formatting.
  */
-enum class layout_mode {
+enum class layout_mode : uint8_t {
   single_line,         // Single line: [1, 2, 3] or {"a": 1}
   compact_multiline,   // Multiple items per line with breaks
   table,               // Tabular format for arrays of similar objects
@@ -27,7 +28,7 @@ enum class layout_mode {
 };
 
 /** Kind of value found in a table column across all rows that have one. */
-enum class table_column_type {
+enum class table_column_type : uint8_t {
   unknown,
   simple,   // string, bool, or null
   number,
@@ -36,24 +37,84 @@ enum class table_column_type {
   mixed     // rows disagree on kind
 };
 
-/** Column of a table-formatted array.*/
+constexpr uint32_t fractured_no_node32 = 0xFFFFFFFFu;
+constexpr uint32_t fractured_no_table = 0xFFFFFFFFu;
+constexpr size_t fractured_no_node = ~size_t(0);
+
+struct table_column;
+
+/**
+ * Compact open-addressed hash table mapping column keys to column indices.
+ * Stores only hashes and indices into the owning std::vector<table_column>,
+ * so pointers are never invalidated when the column vector grows.
+ */
+struct table_column_map {
+  enum : uint32_t { empty_slot = 0xFFFFFFFFu };
+
+  struct slot {
+    uint64_t hash;
+    uint32_t index;
+    slot() noexcept : hash(0), index(empty_slot) {}
+    slot(uint64_t h, uint32_t idx) noexcept : hash(h), index(idx) {}
+  };
+
+  std::vector<slot> slots{};
+  size_t count = 0;
+
+  static simdjson_inline uint64_t hash_key(std::string_view key) noexcept {
+    uint64_t h = 14695981039346656037ULL;
+    for (char c : key) {
+      h ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
+      h *= 1099511628211ULL;
+    }
+    return h;
+  }
+
+  void clear() {
+    slots.clear();
+    count = 0;
+  }
+
+  bool empty() const noexcept { return count == 0; }
+
+  void grow();
+  size_t find(std::string_view key, const std::vector<table_column>& columns) const noexcept;
+  void insert(std::string_view key, size_t col_idx);
+};
+
+/** Column of a table-formatted array. */
 struct table_column {
   /** Column name for object rows (may be the empty string). */
   std::string key{};
+  /** Pre-escaped key with quotes, colon, and optional colon space. */
+  std::string formatted_key{};
   /** True for object rows (the column has a key), false for array rows. */
   bool has_key = false;
-  /** Rendered length of key */
+  /** Cached table_row_is_nested(children) for recursive subcolumns. */
+  bool children_nested = false;
+  /** Rendered length of key (including quotes and escapes). */
   size_t key_width = 0;
   table_column_type type = table_column_type::unknown;
-  /** Widest rendered value in this column (when fully expanding all children) */
+  /** Widest rendered value in this column (when fully expanding all children). */
   size_t width = 0;
   /** Widest plain value in this column. */
   size_t plain_width = 0;
-  /** subcolumns (only populated if every child is an array or every child is an object) */
+  /** Subcolumns (only populated if every child is an array or every child is an object). */
   std::vector<table_column> children{};
+  /** Lookup index for children when children represent object columns. */
+  table_column_map child_key_index{};
 };
 
-/** Whether rows from this column list use nested vs. simple bracket padding
+/** Side-table entry for uniform arrays with columns or 64-bit row widths. */
+struct table_metrics {
+  std::vector<table_column> columns{};
+  table_column_map key_index{};
+  size_t table_row_width = 0;
+  size_t table_row_width_full = 0;
+  bool is_nested = false;
+};
+
+/** Whether rows from this column list use nested vs. simple bracket padding.
  * One shared decision, since picking it per-row would misalign width-aligned rows. */
 inline bool table_row_is_nested(const std::vector<table_column>& columns) {
   for (const table_column& col : columns) {
@@ -65,50 +126,51 @@ inline bool table_row_is_nested(const std::vector<table_column>& columns) {
 }
 
 /**
- * Metrics computed for a JSON element during structure analysis.
- * These metrics drive layout decisions and contain child metrics for recursive formatting.
+ * Compact (24-byte), trivially copyable metrics computed for a JSON element
+ * during structure analysis. Stored in a flat arena owned by structure_analyzer.
  */
 struct element_metrics {
-  /** Nesting depth score (0 = scalar, 1 = flat container, etc.) */
-  size_t complexity = 0;
+  enum : uint8_t {
+    flag_can_inline = 1u << 0,
+    flag_is_uniform_array = 1u << 1,
+    flag_has_table = 1u << 2,
+    flag_has_double_cache = 1u << 3
+  };
 
-  /** Estimated character length if rendered inline (minified + spaces) */
+  /** Estimated character length if rendered inline (minified + spaces). */
   size_t estimated_inline_len = 0;
 
-  /** Number of direct children (0 for scalars) */
-  size_t child_count = 0;
+  /**
+   * For arrays and objects: start index of contiguous children in arena.
+   * For finite doubles (when flag_has_double_cache is set): byte offset in double_cache_.
+   */
+  uint32_t first_child = 0;
 
-  /** Pre-computed: can this element be rendered inline? */
-  bool can_inline = false;
+  /** Number of direct children (0 for scalars). */
+  uint32_t child_count = 0;
 
-  /** Is this an array where all elements have similar structure? */
-  bool is_uniform_array = false;
+  /**
+   * Aux payload depending on flags:
+   * - flag_has_table set: index into structure_analyzer::tables_.
+   * - flag_is_uniform_array set (scalar uniform array): row width (== full width).
+   * - otherwise (non-uniform array): average child inline length (saturated to UINT32_MAX).
+   */
+  uint32_t aux = 0;
 
-  /** for uniform arrays: this array's columns for alignment */
-  std::vector<table_column> table_columns{};
-  /** Widest table row after pruning recursive columns that don't fit into line budget */
-  size_t table_row_width = 0;
-  /** Widest table row without pruning recursive columns that don't fit into line budget */
-  size_t table_row_width_full = 0;
+  /** Nesting depth score (0 = scalar, 1 = flat container, etc.; saturated to UINT16_MAX). */
+  uint16_t complexity = 0;
 
-  /** Child metrics for arrays and objects (in order of iteration) */
-  std::vector<element_metrics> children{};
-
-  /** For scalar uniform arrays (table_columns empty): the rows' common type. */
+  /** For scalar uniform arrays: the rows' common type. */
   table_column_type scalar_column_type = table_column_type::unknown;
+
+  /** Bitmask of flag_* values. */
+  uint8_t flags = 0;
+
+  simdjson_inline bool can_inline() const noexcept { return (flags & flag_can_inline) != 0; }
+  simdjson_inline bool is_uniform_array() const noexcept { return (flags & flag_is_uniform_array) != 0; }
+  simdjson_inline bool has_table() const noexcept { return (flags & flag_has_table) != 0; }
+  simdjson_inline bool has_double_cache() const noexcept { return (flags & flag_has_double_cache) != 0; }
 };
-
-/** children[idx], or a default-constructed element_metrics if idx is out of range */
-inline const element_metrics& child_metrics_at(const std::vector<element_metrics>& children, size_t idx) {
-  static const element_metrics empty{};
-  return idx < children.size() ? children[idx] : empty;
-}
-
-/** *ptr, or a default-constructed element_metrics if ptr is null. */
-inline const element_metrics& child_metrics_at(const element_metrics* ptr) {
-  static const element_metrics empty{};
-  return ptr ? *ptr : empty;
-}
 
 /**
  * Analyzes JSON structure to compute metrics for formatting decisions.
@@ -118,8 +180,8 @@ inline const element_metrics& child_metrics_at(const element_metrics* ptr) {
  * - Estimated inline length
  * - Array uniformity for table detection
  *
- * Metrics are stored hierarchically with child metrics embedded in parent metrics,
- * enabling efficient lookup during formatting without address-based caching.
+ * All node metrics are stored in a compact flat arena to avoid per-node
+ * heap allocations during analysis and teardown.
  */
 class structure_analyzer {
 public:
@@ -139,96 +201,133 @@ public:
   structure_analyzer& operator=(structure_analyzer&&) = default;
 
   /**
-   * Analyze a DOM element and compute metrics.
-   * @param elem The element to analyze
-   * @param opts Formatting options that affect metric computation
-   * @return Metrics for the root element (with child metrics embedded)
+   * Analyze a DOM element and compute metrics in the internal arena.
+   * @return Arena index of the root element's metrics
    */
-  element_metrics analyze(const dom::element& elem,
-                          const fractured_json_options& opts);
+  size_t analyze(const dom::element& elem, const fractured_json_options& opts);
 
   /**
-   * Clear state.
+   * Clear arena and state.
    */
   void clear();
 
   /**
    * Analyze an array element directly (for standalone array formatting).
-   * @param arr The array to analyze
-   * @param opts Formatting options
-   * @return Metrics for the array
+   * @return Arena index of the array's metrics
    */
-  element_metrics analyze_array(const dom::array& arr,
-                                const fractured_json_options& opts);
+  size_t analyze_array(const dom::array& arr, const fractured_json_options& opts);
 
   /**
    * Analyze an object element directly (for standalone object formatting).
-   * @param obj The object to analyze
-   * @param opts Formatting options
-   * @return Metrics for the object
+   * @return Arena index of the object's metrics
    */
-  element_metrics analyze_object(const dom::object& obj,
-                                 const fractured_json_options& opts);
+  size_t analyze_object(const dom::object& obj, const fractured_json_options& opts);
+
+  /** Access metrics by arena index (returns an empty metrics object if out of range). */
+  simdjson_inline const element_metrics& node_at(size_t idx) const noexcept {
+    static const element_metrics empty{};
+    return idx < nodes_.size() ? nodes_[idx] : empty;
+  }
+
+  /** Access side-table metrics for a uniform array (nullptr if none). */
+  simdjson_inline const table_metrics* table_for(const element_metrics& metrics) const noexcept {
+    return (metrics.has_table() && metrics.aux < tables_.size()) ? &tables_[metrics.aux] : nullptr;
+  }
+
+  /** Effective pruned table row width for a uniform array. */
+  simdjson_inline size_t table_row_width_of(const element_metrics& metrics) const noexcept {
+    const table_metrics* tm = table_for(metrics);
+    return tm ? tm->table_row_width : static_cast<size_t>(metrics.aux);
+  }
+
+  /** Effective unpruned table row width for a uniform array. */
+  simdjson_inline size_t table_row_width_full_of(const element_metrics& metrics) const noexcept {
+    const table_metrics* tm = table_for(metrics);
+    return tm ? tm->table_row_width_full : static_cast<size_t>(metrics.aux);
+  }
+
+  /** Access cached formatted double text produced during analysis, or empty if uncached. */
+  simdjson_inline std::string_view cached_double(const element_metrics& metrics) const noexcept {
+    if (metrics.has_double_cache()) {
+      const size_t offset = static_cast<size_t>(metrics.first_child);
+      if (offset + metrics.estimated_inline_len <= double_cache_size_) {
+        return std::string_view(double_cache_.data() + offset, metrics.estimated_inline_len);
+      }
+    }
+    return std::string_view();
+  }
 
   /** Decide layout at the given render depth. Kept out of analysis since
    * the same metrics can render inline or expanded at different depths.
    * key_width is the width of the key, colon and colon padding written
    * before the value on its first line (0 if the value has no key). */
-  static layout_mode decide_layout(const element_metrics& metrics,
-                                    size_t depth,
-                                    const fractured_json_options& opts,
-                                    bool has_trailing_comma = false,
-                                    size_t key_width = 0);
+  layout_mode decide_layout(const element_metrics& metrics,
+                            size_t depth,
+                            const fractured_json_options& opts,
+                            bool has_trailing_comma = false,
+                            size_t key_width = 0) const;
 
-  /** Estimate inline length for a string (including quotes and escaping) */
+  /** Estimate inline length for a string (including quotes and escaping). */
   size_t estimate_string_length(std::string_view s) const;
 
 private:
   const fractured_json_options* current_opts_ = nullptr;
+  std::vector<element_metrics> nodes_{};
+  std::vector<table_metrics> tables_{};
+  std::vector<char> double_cache_{};
+  size_t double_cache_size_ = 0;
 
-  /** Recursive analysis implementation */
-  element_metrics analyze_element(const dom::element& elem, size_t depth) const;
+  /** Recursive analysis implementation writing into nodes_[node_idx]. */
+  void analyze_element(const dom::element& elem, size_t depth, size_t node_idx);
 
-  /** Analyze scalar values (strings, numbers, booleans, null) */
-  element_metrics analyze_scalar(const dom::element& elem) const;
+  /** Analyze an array element into nodes_[node_idx]. */
+  void analyze_array(const dom::array& arr, size_t depth, size_t node_idx);
 
-  /** Analyze an array element */
-  element_metrics analyze_array(const dom::array& arr, size_t depth) const;
+  /** Analyze an object element into nodes_[node_idx]. */
+  void analyze_object(const dom::object& obj, size_t depth, size_t node_idx);
 
-  /** Analyze an object element */
-  element_metrics analyze_object(const dom::object& obj, size_t depth) const;
-
-  /** Estimate inline length for a number */
-  size_t estimate_number_length(double d) const;
-  size_t estimate_number_length(int64_t i) const;
-  size_t estimate_number_length(uint64_t u) const;
+  /** Estimate inline length for a number. */
+  size_t estimate_number_length(double d, uint32_t& out_cache_offset, bool& out_cached);
+  size_t estimate_number_length(int64_t i) const noexcept;
+  size_t estimate_number_length(uint64_t u) const noexcept;
 
   /**
-   * Check if an array contains uniformly-shaped rows suitable for table
-   * formatting, filling in corresponding metrics
-   * @param arr The array to check
-   * @param metrics The array's metrics, with children already filled in
-   * @param depth The array's depth
+   * Check if a non-scalar array contains uniformly-shaped rows suitable for table
+   * formatting, filling in corresponding metrics.
    */
-  bool check_array_uniformity(const dom::array& arr, element_metrics& metrics, size_t depth) const;
+  bool check_array_uniformity(const dom::array& arr, size_t node_idx, size_t depth,
+                              table_column_type common, size_t max_child_len,
+                              size_t children_inline_sum);
 
-  static table_column_type classify_table_value(dom::element_type type);
+  static table_column_type classify_table_value(dom::element_type type) noexcept;
 
-  /** Find common type across a set of sibling values and the widest of their rendered lengths */
-  static void classify_and_measure(const std::vector<std::pair<dom::element, const element_metrics*>>& values,
-                                    table_column_type& common, size_t& max_width);
+  /** Shared driver to build table columns from any row sequence (dom::array or vector). */
+  template <typename RowSource>
+  void build_table_columns_impl(const RowSource& rows,
+                                size_t row_count,
+                                table_column_type common,
+                                std::vector<table_column>& out_columns,
+                                table_column_map& out_key_index,
+                                bool& out_is_nested,
+                                size_t width_limit) const;
 
-  /** Recursively build table columns for an array */
-  void build_table_columns(const std::vector<std::pair<dom::element, const element_metrics*>>& values,
-                            std::vector<table_column>& out_columns) const;
+  /** Recursively build table columns for a collected vector of values. */
+  void build_table_columns(const std::vector<std::pair<dom::element, size_t>>& values,
+                            std::vector<table_column>& out_columns,
+                            table_column_map& out_key_index,
+                            bool& out_is_nested,
+                            size_t width_limit) const;
 
-  /** Rendered width of a row, assuming each column's current */
-  size_t compute_columns_width(const std::vector<table_column>& columns) const;
+  /** Populate a newly discovered object column's metadata and pre-escaped key. */
+  void init_object_column(table_column& col, std::string_view key) const;
+
+  /** Rendered width of a row, assuming each column's current width. */
+  size_t compute_columns_width(const std::vector<table_column>& columns, bool is_nested) const;
 
   /** Height of a column's recursion (0 = leaf). */
   static size_t column_height(const table_column& column);
 
-  /** Flatten deepest columns of the table */
+  /** Flatten deepest columns of the table. */
   static bool flatten_deepest_columns(std::vector<table_column>& columns);
 
   /** Bottom-up refresh of column widths after flatten_deepest_columns. */
