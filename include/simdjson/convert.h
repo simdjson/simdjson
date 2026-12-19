@@ -54,7 +54,7 @@ public:
     // Prevent moving
     auto_parser(auto_parser&&) = delete;
 	auto_parser &operator=(auto_parser &&) noexcept = delete;
-	simdjson_warn_unused std::remove_pointer_t<parser_type> &parser() noexcept;
+	simdjson_warn_unused simdjson_inline std::remove_pointer_t<parser_type> &parser() noexcept;
 
 	// An array, an object, a value or a document_reference points into the document
 	// held by this auto_parser, so it cannot be taken from a temporary:
