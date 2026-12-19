@@ -1819,29 +1819,31 @@ namespace document_stream_tests {
     // finished document nested more deeply than that, then the document after it.
     bool deep_array_element_respects_parser_depth() {
         TEST_START();
-        std::string element = "0";
-        for (size_t i = 0; i < 1025; i++) {
-            element.insert(element.begin(), '[');
-            element.push_back(']');
+        for (size_t levels : {size_t(1025), size_t(5000)}) {
+            std::string element = "0";
+            for (size_t i = 0; i < levels; i++) {
+                element.insert(element.begin(), '[');
+                element.push_back(']');
+            }
+            std::string input = "[" + element + ",{}]";
+            padded_string json(input);
+            ondemand::parser parser;
+            ASSERT_SUCCESS(parser.allocate(json.size() + 1024, levels + 8));
+            ondemand::document_stream stream;
+            ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
+            auto i = stream.begin();
+            ASSERT_TRUE(i != stream.end());
+            ondemand::document_reference doc;
+            ASSERT_SUCCESS((*i).get(doc));
+            ++i;
+            ASSERT_TRUE(i != stream.end());
+            ASSERT_SUCCESS((*i).get(doc));
+            std::string_view raw;
+            ASSERT_SUCCESS(doc.raw_json().get(raw));
+            ASSERT_EQUAL(raw, "{}");
+            ++i;
+            ASSERT_TRUE(i == stream.end());
         }
-        std::string input = "[" + element + ",{}]";
-        padded_string json(input);
-        ondemand::parser parser;
-        ASSERT_SUCCESS(parser.allocate(json.size() + 1024, 2048));
-        ondemand::document_stream stream;
-        ASSERT_SUCCESS(parser.iterate_many(json, json.size(), stream_format::comma_delimited_array).get(stream));
-        auto i = stream.begin();
-        ASSERT_TRUE(i != stream.end());
-        ondemand::document_reference doc;
-        ASSERT_SUCCESS((*i).get(doc));
-        ++i;
-        ASSERT_TRUE(i != stream.end());
-        ASSERT_SUCCESS((*i).get(doc));
-        std::string_view raw;
-        ASSERT_SUCCESS(doc.raw_json().get(raw));
-        ASSERT_EQUAL(raw, "{}");
-        ++i;
-        ASSERT_TRUE(i == stream.end());
         TEST_SUCCEED();
     }
 

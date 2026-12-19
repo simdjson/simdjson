@@ -288,6 +288,12 @@ private:
   inline void next() noexcept;
 
   /**
+   * Load the next non-empty batch, once the documents of the current batch are
+   * consumed. Out of line so that next() stays small.
+   */
+  void next_batch() noexcept;
+
+  /**
    * Move the json_iterator of the document to the location of the next document
    * in the stream.
    *
