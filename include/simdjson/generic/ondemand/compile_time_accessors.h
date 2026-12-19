@@ -475,6 +475,15 @@ struct json_pointer_parser {
     return result;
   }
 
+  // Same as pointer_str.find('/', pos), which GCC does not accept in a constant
+  // expression with -fsanitize=undefined.
+  static consteval std::size_t find_slash(std::size_t pos) {
+    for (; pos < pointer_str.size(); ++pos) {
+      if (pointer_str[pos] == '/') { return pos; }
+    }
+    return std::string_view::npos;
+  }
+
   // Count tokens in pointer
   static consteval std::size_t count_tokens() {
     if (pointer_str.empty() || pointer_str == "/") return 0;
@@ -484,7 +493,7 @@ struct json_pointer_parser {
 
     while (pos < pointer_str.size()) {
       ++count;
-      std::size_t next_slash = pointer_str.find('/', pos);
+      std::size_t next_slash = find_slash(pos);
       if (next_slash == std::string_view::npos) break;
       pos = next_slash + 1;
     }
@@ -498,12 +507,12 @@ struct json_pointer_parser {
     std::size_t current_token = 0;
 
     while (current_token < token_index) {
-      std::size_t next_slash = pointer_str.find('/', pos);
+      std::size_t next_slash = find_slash(pos);
       pos = next_slash + 1;
       ++current_token;
     }
 
-    std::size_t token_end = pointer_str.find('/', pos);
+    std::size_t token_end = find_slash(pos);
     if (token_end == std::string_view::npos) token_end = pointer_str.size();
 
     return pointer_str.substr(pos, token_end - pos);
@@ -528,7 +537,7 @@ struct pointer_accessor {
 
     while (pos < pointer_view.size()) {
       // Extract token up to next /
-      std::size_t token_end = pointer_view.find('/', pos);
+      std::size_t token_end = parser::find_slash(pos);
       if (token_end == std::string_view::npos) token_end = pointer_view.size();
 
       std::string_view token = pointer_view.substr(pos, token_end - pos);
@@ -624,7 +633,7 @@ private:
     std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
 
     while (pos < pointer_view.size()) {
-      std::size_t token_end = pointer_view.find('/', pos);
+      std::size_t token_end = parser::find_slash(pos);
       if (token_end == std::string_view::npos) token_end = pointer_view.size();
 
       std::string_view token = pointer_view.substr(pos, token_end - pos);

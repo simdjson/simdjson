@@ -181,8 +181,15 @@ parse_number(std::string_view json,
   // Note that we consider -0 to be an integer unless it has a decimal point or
   // exponent.
   if (is_float) {
-    auto [value, offset] =
-        number_parsing::parse_double(json.data(), json.data() + json.size());
+    // Parse a local copy: fast_float compares pointers to its input with
+    // nullptr, which GCC does not accept in a constant expression with
+    // -fsanitize=undefined when the input is a static string.
+    std::string number;
+    for (char c : json.substr(0, scope)) {
+      number.push_back(c);
+    }
+    auto [value, offset] = number_parsing::parse_double(
+        number.data(), number.data() + number.size());
     if (offset != scope) {
       simdjson_consteval_error(
           "Internal error: cannot agree on the character range of the float");
