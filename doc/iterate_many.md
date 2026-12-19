@@ -568,7 +568,7 @@ The old single-batch limitation no longer applies - comma-delimited parsing now 
 JSON Text Sequences (RFC 7464)
 ------------------------------
 
-[RFC 7464](https://tools.ietf.org/html/rfc7464) defines a format for streaming JSON values using ASCII Record Separator (RS, 0x1E) as a delimiter. Each JSON text is preceded by RS and optionally followed by ASCII Line Feed (LF, 0x0A).
+[RFC 7464](https://tools.ietf.org/html/rfc7464) defines a format for streaming JSON values using ASCII Record Separator (RS, 0x1E) as a delimiter. Each JSON text is preceded by RS and followed by ASCII Line Feed (LF, 0x0A).
 
 Example input:
 ```
@@ -604,7 +604,7 @@ The `stream_format` enum has the following values:
 - `stream_format::comma_delimited_array`: A single JSON array whose elements are iterated as comma-delimited documents (see below)
 - `stream_format::newline_delimited`: NDJSON/JSON Lines where each document occupies exactly one line (documents are separated by line feeds and no document contains a raw line feed). Same inputs as `whitespace_delimited`, but the stronger guarantee lets ondemand `iterate_many` find the end of a document without walking it—including skipping an unread remainder without structure-validating that remainder. Use `whitespace_delimited` if unsure. See [Parsing on many threads](#parsing-on-many-threads) for multi-thread slicing with `slice_at`.
 
-The trailing LF after each JSON text is optional but recommended by the RFC for robustness.
+The RFC requires an LF after each JSON document.
 
 JSON Array As A Document Stream
 -------------------------------
