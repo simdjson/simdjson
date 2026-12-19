@@ -311,18 +311,20 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
 // One escaped member key, shared by atom_fields and fields_bound.
 template <auto dm>
 struct atom_key {
-  static constexpr const char *escaped = std::define_static_string(
-      constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<dm>()));
-  static constexpr size_t escaped_len = std::char_traits<char>::length(escaped);
-  static constexpr size_t first_key_len = escaped_len + 1; // the colon
+  // With -fsanitize=undefined, GCC does not accept that a std::string is built
+  // from a pointer to a static string in a constant expression (the pointer is
+  // compared with nullptr), so the keys below are built from this function.
+  static consteval std::string escaped() {
+    return constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<dm>());
+  }
+  static constexpr size_t first_key_len = escaped().size() + 1; // the colon
   static constexpr size_t rest_key_len = first_key_len + 1; // the leading comma
   static constexpr size_t first_padded_len = constevalutil::padded_key_length(first_key_len);
   static constexpr size_t rest_padded_len = constevalutil::padded_key_length(rest_key_len);
   static constexpr const char *first = std::define_static_string(
-      std::string(escaped, escaped_len) + ":" + std::string(first_padded_len - first_key_len, '\0'));
+      escaped() + ":" + std::string(first_padded_len - first_key_len, '\0'));
   static constexpr const char *rest = std::define_static_string(
-      std::string(",") + std::string(escaped, escaped_len) + ":" +
-      std::string(rest_padded_len - rest_key_len, '\0'));
+      "," + escaped() + ":" + std::string(rest_padded_len - rest_key_len, '\0'));
 };
 
 template <auto enum_val>
