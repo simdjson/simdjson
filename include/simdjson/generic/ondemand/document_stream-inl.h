@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <memory>
 #include <stdexcept>
 
 namespace simdjson {
@@ -258,11 +259,15 @@ inline void document_stream::start() noexcept {
   // after the RS delimiter and any following whitespace. For regular mode, it is
   // the offset from batch_start to the first document in the batch.
   doc_index = batch_start + parser->implementation->structural_indexes[0];
+  // A colon is never a document. Stage 1 can leave one between two values.
+  if (doc_index < len && buf[doc_index] == ':') { error = TAPE_ERROR; return; }
   doc = document(json_iterator(&buf[batch_start], parser));
   doc.iter._streaming = true;
 
   #ifdef SIMDJSON_THREADS_ENABLED
-  if (use_thread && next_batch_start() < len) {
+  // A cut at stray punctuation is reported when this batch's documents are
+  // consumed. Do not stage the batch that starts on that punctuation.
+  if (use_thread && next_batch_start() < len && !parser->invalid_tail_error) {
     // Kick off the first thread on next batch if needed
     if (worker.get() == nullptr) {
       worker.reset(new(std::nothrow) stage1_worker());
@@ -290,64 +295,79 @@ inline void document_stream::next() noexcept {
   doc_index = batch_start + parser->implementation->structural_indexes[cur_struct_index];
 
   // Check if at end of structural indexes (i.e. at end of batch)
-  if(cur_struct_index >= static_cast<int64_t>(parser->implementation->n_structural_indexes)) {
-    error = EMPTY;
-    // Load another batch (if available)
-    while (error == EMPTY) {
-      batch_start = next_batch_start();
-      if (batch_start >= len) { break; }
-      #ifdef SIMDJSON_THREADS_ENABLED
-      if(use_thread) {
-        load_from_stage1_thread();
-      } else {
-        error = run_stage1(*parser, batch_start);
-      }
-      #else
-      error = run_stage1(*parser, batch_start);
-      #endif
-      /**
-       * Whenever we move to another window, we need to update all pointers to make
-       * it appear as if the input buffer started at the beginning of the window.
-       *
-       * Take this input:
-       *
-       * {"z":5}  {"1":1,"2":2,"4":4} [7,  10,   9]  [15,  11,   12, 13]  [154,  110,   112, 1311]
-       *
-       * Say you process the following window...
-       *
-       * '{"z":5}  {"1":1,"2":2,"4":4} [7,  10,   9]'
-       *
-       * When you do so, the json_iterator has a pointer at the beginning of the memory region
-       * (pointing at the beginning of '{"z"...'.
-       *
-       * When you move to the window that starts at...
-       *
-       * '[7,  10,   9]  [15,  11,   12, 13] ...
-       *
-       * then it is not sufficient to just run stage 1. You also need to re-anchor the
-       * json_iterator so that it believes we are starting at '[7,  10,   9]...'.
-       *
-       * Under the DOM front-end, this gets done automatically because the parser owns
-       * the pointer the data, and when you call stage1 and then stage2 on the same
-       * parser, then stage2 will run on the pointer acquired by stage1.
-       *
-       * That is, stage1 calls "this->buf = _buf" so the parser remembers the buffer that
-       * we used. But json_iterator has no callback when stage1 is called on the parser.
-       * In fact, I think that the parser is unaware of json_iterator.
-       *
-       *
-       * So we need to re-anchor the json_iterator after each call to stage 1 so that
-       * all of the pointers are in sync.
-       */
-      doc.iter = json_iterator(&buf[batch_start], parser);
-      doc.iter._streaming = true;
-      /**
-       * End of resync.
-       */
+  if (cur_struct_index >= static_cast<int64_t>(parser->implementation->n_structural_indexes)) {
+    next_batch();
+    return;
+  }
+  // A colon is never a document. Stage 1 can leave one between two values.
+  if (simdjson_unlikely(buf[doc_index] == ':')) { error = TAPE_ERROR; }
+}
 
-      if (error) { continue; } // If the error was EMPTY, we may want to load another batch.
-      doc_index = batch_start + parser->implementation->structural_indexes[0];
+simdjson_never_inline void document_stream::next_batch() noexcept {
+  // The batch was cut at stray punctuation. Stop after the documents that
+  // completed, at that punctuation, instead of parsing it as a document.
+  if (parser->invalid_tail_error) {
+    doc_index = batch_start + parser->invalid_tail_offset;
+    error = parser->invalid_tail_error;
+    return;
+  }
+  error = EMPTY;
+  // Load another batch (if available)
+  while (error == EMPTY) {
+    batch_start = next_batch_start();
+    if (batch_start >= len) { break; }
+    #ifdef SIMDJSON_THREADS_ENABLED
+    if(use_thread) {
+      load_from_stage1_thread();
+    } else {
+      error = run_stage1(*parser, batch_start);
     }
+    #else
+    error = run_stage1(*parser, batch_start);
+    #endif
+    /**
+     * Whenever we move to another window, we need to update all pointers to make
+     * it appear as if the input buffer started at the beginning of the window.
+     *
+     * Take this input:
+     *
+     * {"z":5}  {"1":1,"2":2,"4":4} [7,  10,   9]  [15,  11,   12, 13]  [154,  110,   112, 1311]
+     *
+     * Say you process the following window...
+     *
+     * '{"z":5}  {"1":1,"2":2,"4":4} [7,  10,   9]'
+     *
+     * When you do so, the json_iterator has a pointer at the beginning of the memory region
+     * (pointing at the beginning of '{"z"...'.
+     *
+     * When you move to the window that starts at...
+     *
+     * '[7,  10,   9]  [15,  11,   12, 13] ...
+     *
+     * then it is not sufficient to just run stage 1. You also need to re-anchor the
+     * json_iterator so that it believes we are starting at '[7,  10,   9]...'.
+     *
+     * Under the DOM front-end, this gets done automatically because the parser owns
+     * the pointer the data, and when you call stage1 and then stage2 on the same
+     * parser, then stage2 will run on the pointer acquired by stage1.
+     *
+     * That is, stage1 calls "this->buf = _buf" so the parser remembers the buffer that
+     * we used. But json_iterator has no callback when stage1 is called on the parser.
+     * In fact, I think that the parser is unaware of json_iterator.
+     *
+     *
+     * So we need to re-anchor the json_iterator after each call to stage 1 so that
+     * all of the pointers are in sync.
+     */
+    doc.iter = json_iterator(&buf[batch_start], parser);
+    doc.iter._streaming = true;
+    /**
+     * End of resync.
+     */
+
+    if (error) { continue; } // If the error was EMPTY, we may want to load another batch.
+    doc_index = batch_start + parser->implementation->structural_indexes[0];
+    if (doc_index < len && buf[doc_index] == ':') { error = TAPE_ERROR; return; }
   }
 }
 
@@ -441,23 +461,49 @@ inline size_t document_stream::next_batch_start() const noexcept {
   return batch_start + parser->implementation->structural_indexes[parser->implementation->n_structural_indexes];
 }
 
-// Whether the documents in [pos, end) are well formed. Balanced brackets are not
-// enough: On-Demand may skip the ] in `[1,]` as a value.
-inline bool stream_documents_are_well_formed(const uint8_t *batch, const uint32_t *pos, const uint32_t *end) noexcept {
-  uint64_t is_object[16]{}; // one bit per open container, up to depth 1024
+// Copy the nesting bits into an allocation of twice the capacity (in bits).
+simdjson_never_inline bool grow_nesting_bits(std::unique_ptr<uint64_t[]> &storage, const uint64_t *bits, size_t capacity) noexcept {
+  std::unique_ptr<uint64_t[]> bigger(new (std::nothrow) uint64_t[2 * capacity / 64]());
+  if (!bigger) { return false; }
+  std::memcpy(bigger.get(), bits, capacity / 8);
+  storage = std::move(bigger);
+  return true;
+}
+
+// End of the complete documents in [pos, end). Balanced brackets are not
+// enough: On-Demand may skip the ] in `[1,]` as a value. The result is end
+// when every document is complete. Nesting is tracked in an inline bitset of
+// 1024 levels and grows only past that. parser.max_depth() is a development
+// check: it does not end a release stream, and it is not allocated up front.
+// On failure to grow the bitset, error is MEMALLOC and the returned pointer is
+// the last complete document (or pos, when none completed).
+inline const uint32_t *end_of_complete_documents(const uint8_t *batch, const uint32_t *pos, const uint32_t *end, error_code &error) noexcept {
+  error = SUCCESS;
+  uint64_t inline_bits[16]{};
+  std::unique_ptr<uint64_t[]> extra_bits;
+  uint64_t *is_object = inline_bits;
+  size_t capacity = 1024;
   size_t depth = 0;
   enum { value, first_value, key, first_key, colon, comma_or_close } expected = value;
+  const uint32_t *cut = pos;
   for (; pos < end; pos++) {
     const uint8_t c = batch[*pos];
-    if (expected == comma_or_close && depth == 0) { expected = value; } // next document
+    if (expected == comma_or_close && depth == 0) { // next document
+      cut = pos;
+      expected = value;
+    }
     const bool in_object = depth > 0 && ((is_object[(depth - 1) / 64] >> ((depth - 1) % 64)) & 1);
     switch (expected) {
       case value: case first_value:
         if (c == ']' && expected == first_value) { depth--; expected = comma_or_close; break; }
-        if (c == ',' || c == ':' || c == ']' || c == '}') { return false; }
+        if (c == ',' || c == ':' || c == ']' || c == '}') { error = TAPE_ERROR; return cut; }
         expected = comma_or_close;
         if (c == '[' || c == '{') {
-          if (depth == 1024) { return false; }
+          if (depth == capacity) {
+            if (!grow_nesting_bits(extra_bits, is_object, capacity)) { error = MEMALLOC; return cut; }
+            is_object = extra_bits.get();
+            capacity *= 2;
+          }
           const uint64_t bit = uint64_t(1) << (depth % 64);
           is_object[depth / 64] = (c == '{') ? (is_object[depth / 64] | bit) : (is_object[depth / 64] & ~bit);
           depth++;
@@ -466,26 +512,33 @@ inline bool stream_documents_are_well_formed(const uint8_t *batch, const uint32_
         break;
       case key: case first_key:
         if (c == '}' && expected == first_key) { depth--; expected = comma_or_close; break; }
-        if (c != '"') { return false; }
+        if (c != '"') { error = TAPE_ERROR; return cut; }
         expected = colon;
         break;
       case colon:
-        if (c != ':') { return false; }
+        if (c != ':') { error = TAPE_ERROR; return cut; }
         expected = value;
         break;
       case comma_or_close:
         if (c == ',') { expected = in_object ? key : value; break; }
-        if (c != (in_object ? '}' : ']')) { return false; }
+        if (c != (in_object ? '}' : ']')) { error = TAPE_ERROR; return cut; }
         depth--;
         break;
     }
   }
-  return depth == 0 && expected == comma_or_close;
+  if (depth == 0 && expected == comma_or_close) { return end; }
+  return cut;
 }
 
 // If the byte past the batch could continue its last document, end the batch
 // before an invalid tail, so that On-Demand cannot read past it. Once per batch.
-simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_parser_implementation &impl, const uint8_t *batch) noexcept {
+// A syntax error at the cut is stored in tail_error and reported after the
+// documents that completed. An allocation failure is not stored there.
+simdjson_never_inline error_code end_batch_before_invalid_tail(
+    internal::dom_parser_implementation &impl, const uint8_t *batch, size_t window,
+    error_code &tail_error, uint32_t &tail_offset) noexcept {
+  tail_error = SUCCESS;
+  tail_offset = 0;
   const uint32_t n = impl.n_structural_indexes;
   if (n == 0) { return SUCCESS; }
   const uint32_t *const first = impl.structural_indexes.get();
@@ -496,6 +549,10 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
         last == ',' || last == ':' || last == '[' || last == '{')) {
     return SUCCESS;
   }
+  // A valid tail is the last document. Walk back only while the structural
+  // could still belong to it, and scan the whole batch only when that span
+  // is not finished. A comma between documents is not a comma inside the
+  // document before it.
   const uint32_t *start = end - 1;
   for (; start > first; start--) {
     const uint8_t c = batch[*start];
@@ -505,16 +562,50 @@ simdjson_never_inline error_code end_batch_before_invalid_tail(internal::dom_par
       break;
     }
   }
-  if (stream_documents_are_well_formed(batch, start, end)) { return SUCCESS; }
-  if (start == first) { return TAPE_ERROR; }
-  impl.n_structural_indexes = uint32_t(start - first);
-  impl.structural_indexes[impl.n_structural_indexes + 1] = *start; // for truncated_bytes()
+  error_code scan_error = SUCCESS;
+  const uint32_t *cut = end_of_complete_documents(batch, start, end, scan_error);
+  // The short span starts in the value state, so punctuation that belongs to
+  // an earlier document looks like a syntax error. Trust only a scan from the
+  // first index.
+  if (start != first && (scan_error || cut != end)) {
+    scan_error = SUCCESS;
+    cut = end_of_complete_documents(batch, first, end, scan_error);
+  }
+  // A nesting bitmap that cannot grow is not a malformed tail. Documents that
+  // already ended stay in the batch. If none did, fail with MEMALLOC.
+  if (scan_error == MEMALLOC) {
+    if (cut != first && cut != end) {
+      impl.n_structural_indexes = uint32_t(cut - first);
+      impl.structural_indexes[impl.n_structural_indexes + 1] = *cut; // for truncated_bytes()
+      return SUCCESS;
+    }
+    return MEMALLOC;
+  }
+  if (cut == end) {
+    // Stage 1 may already start the next batch on a colon. A colon is not a
+    // separator. ',' and ']' still end a comma-delimited batch cleanly.
+    if (size_t(*end) < window && next == ':') {
+      tail_error = TAPE_ERROR;
+      tail_offset = *end;
+    }
+    return SUCCESS;
+  }
+  if (cut == first) { return TAPE_ERROR; }
+  impl.n_structural_indexes = uint32_t(cut - first);
+  impl.structural_indexes[impl.n_structural_indexes + 1] = *cut; // for truncated_bytes()
+  // An incomplete document continues in the next batch. A syntax error does not.
+  if (scan_error == TAPE_ERROR) {
+    tail_error = TAPE_ERROR;
+    tail_offset = *cut;
+  }
   return SUCCESS;
 }
 
 inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch_start) noexcept {
   // This code only updates the structural index in the parser, it does not update any json_iterator
   // instance.
+  p.invalid_tail_error = SUCCESS;
+  p.invalid_tail_offset = 0;
   size_t remaining = len - _batch_start;
   stage1_mode mode;
   if (remaining <= batch_size) {
@@ -534,7 +625,9 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(
+        *p.implementation, &buf[_batch_start], remaining,
+        p.invalid_tail_error, p.invalid_tail_offset);
   } else {
     // Partial batch
     switch (format) {
@@ -552,7 +645,9 @@ inline error_code document_stream::run_stage1(ondemand::parser &p, size_t _batch
 #if SIMDJSON_ALLOW_TRAILING_COMMAS
     if (!err) { p.drop_trailing_commas(&buf[_batch_start]); }
 #endif
-    return err ? err : end_batch_before_invalid_tail(*p.implementation, &buf[_batch_start]);
+    return err ? err : end_batch_before_invalid_tail(
+        *p.implementation, &buf[_batch_start], batch_size,
+        p.invalid_tail_error, p.invalid_tail_offset);
   }
 }
 
@@ -672,6 +767,9 @@ inline void document_stream::load_from_stage1_thread() noexcept {
   // Returning here would leave no job for the next call, which then swaps
   // the stale previous batch back in and ends the stream early.
   if (error && error != EMPTY) { return; }
+  // The documents of this batch are still yielded. Do not stage the batch
+  // that starts on the stray punctuation.
+  if (parser->invalid_tail_error) { return; }
 
   // If there's anything left, start the stage 1 thread!
   if (next_batch_start() < len) {
