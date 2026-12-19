@@ -160,6 +160,14 @@ simdjson_inline void escape_json_char(char c, char *&out) {
   }
 }
 
+// Extra bytes added beyond 1 when escaping a quotable character.
+simdjson_inline size_t escaped_char_extra(uint8_t c) noexcept {
+  if (c == '"' || c == '\\') {
+    return 1;
+  }
+  return escape_tables<>::control[c][1] == 'u' ? 5 : 1;
+}
+
 /**
 
 A possible SWAR implementation of has_json_escapable_byte. It is not used
@@ -232,6 +240,23 @@ inline size_t write_string_escaped_with(const std::string_view input, char *out)
   return size_t(out - initout);
 }
 
+// Returns the length of input after JSON string escaping (without quotes).
+template <typename Finder>
+inline size_t escaped_string_length_with(const std::string_view input) noexcept {
+  const size_t mysize = input.size();
+  size_t extra = 0;
+  size_t location = 0;
+  while (location < mysize) {
+    location = Finder::find(input, location);
+    if (location == mysize) {
+      break;
+    }
+    extra += escaped_char_extra(static_cast<uint8_t>(input[location]));
+    location += 1;
+  }
+  return mysize + extra;
+}
+
 namespace escape_scalar {
 struct finder {
   static simdjson_inline size_t find(const std::string_view view,
@@ -242,6 +267,10 @@ struct finder {
 
 inline size_t write_string_escaped(const std::string_view input, char *out) {
   return write_string_escaped_with<finder>(input, out);
+}
+
+inline size_t escaped_string_length(const std::string_view input) noexcept {
+  return escaped_string_length_with<finder>(input);
 }
 } // namespace escape_scalar
 
@@ -304,6 +333,10 @@ struct finder {
 inline size_t write_string_escaped(const std::string_view input, char *out) {
   return write_string_escaped_with<finder>(input, out);
 }
+
+inline size_t escaped_string_length(const std::string_view input) noexcept {
+  return escaped_string_length_with<finder>(input);
+}
 } // namespace escape_lasx
 #endif
 
@@ -358,6 +391,10 @@ struct finder {
 inline size_t write_string_escaped(const std::string_view input, char *out) {
   return write_string_escaped_with<finder>(input, out);
 }
+
+inline size_t escaped_string_length(const std::string_view input) noexcept {
+  return escaped_string_length_with<finder>(input);
+}
 } // namespace escape_lsx
 #endif
 
@@ -402,6 +439,10 @@ struct finder {
 
 inline size_t write_string_escaped(const std::string_view input, char *out) {
   return write_string_escaped_with<finder>(input, out);
+}
+
+inline size_t escaped_string_length(const std::string_view input) noexcept {
+  return escaped_string_length_with<finder>(input);
 }
 } // namespace escape_rvv
 #endif
@@ -466,6 +507,10 @@ struct finder {
 
 inline size_t write_string_escaped(const std::string_view input, char *out) {
   return write_string_escaped_with<finder>(input, out);
+}
+
+inline size_t escaped_string_length(const std::string_view input) noexcept {
+  return escaped_string_length_with<finder>(input);
 }
 } // namespace escape_ppc64
 #endif
@@ -702,6 +747,73 @@ simdjson_really_inline size_t write_string_escaped(const std::string_view input,
   return size_t(escape_from(src, input.size(), 0, out) - out);
 }
 
+// Sums the extra bytes added by escaping the marked lanes in m for src starting at i.
+simdjson_never_inline size_t escaped_extra_block(const uint8_t *src, size_t i,
+                                                 uint64_t m) noexcept {
+  constexpr uint64_t lane = (uint64_t(1) << escape_mask_bits) - 1;
+  size_t extra = 0;
+  while (m) {
+    const size_t tz = static_cast<size_t>(trailing_zeroes(m));
+    extra += escaped_char_extra(src[i + tz / escape_mask_bits]);
+    m &= ~(lane << tz);
+  }
+  return extra;
+}
+
+// Counts extra bytes needed to escape src[i, len). The input must be the whole
+// string: when len >= 16, the tail reloads its last 16 bytes.
+simdjson_really_inline size_t escaped_extra_from(const uint8_t *src, size_t len,
+                                                 size_t i) noexcept {
+  size_t extra = 0;
+  while (i + 16 <= len) {
+    escape_vector flags = escape_flags(escape_load16(src + i));
+    if (simdjson_unlikely(escape_any(flags))) {
+      extra += escaped_extra_block(src, i, escape_bitmask(flags));
+    }
+    i += 16;
+  }
+  if (i < len) {
+    const size_t rem = len - i;
+    uint64_t m;
+    if (len >= 16) {
+      m = escape_mask(escape_load16(src + len - 16)) >>
+          (escape_mask_bits * (16 - rem));
+    } else if (len >= 8) {
+      uint64_t mm = escape_mask(escape_load8x2(src, src + len - 8));
+      constexpr uint64_t low8 = (uint64_t(1) << (escape_mask_bits * 8)) - 1;
+      m = (mm & low8) |
+          ((mm >> (escape_mask_bits * 8)) << (escape_mask_bits * (len - 8)));
+    } else if (len >= 4) {
+      uint64_t mm = escape_mask(escape_load4x2(src, src + len - 4));
+      constexpr uint64_t low4 = (uint64_t(1) << (escape_mask_bits * 4)) - 1;
+      m = (mm & low4) | (((mm >> (escape_mask_bits * 4)) & low4)
+                         << (escape_mask_bits * (len - 4)));
+    } else {
+      if (simdjson_likely(!(escape_tables<>::quotable[src[0]] |
+                            escape_tables<>::quotable[src[len >> 1]] |
+                            escape_tables<>::quotable[src[len - 1]]))) {
+        return extra;
+      }
+      for (size_t k = 0; k < len; k++) {
+        if (escape_tables<>::quotable[src[k]]) {
+          extra += escaped_char_extra(src[k]);
+        }
+      }
+      return extra;
+    }
+    if (m != 0) {
+      extra += escaped_extra_block(src, i, m);
+    }
+  }
+  return extra;
+}
+
+// Returns the length of input after JSON string escaping (without quotes).
+simdjson_really_inline size_t escaped_string_length(const std::string_view input) noexcept {
+  const uint8_t *src = reinterpret_cast<const uint8_t *>(input.data());
+  return input.size() + escaped_extra_from(src, input.size(), 0);
+}
+
 #if SIMDJSON_EXPERIMENTAL_HAS_SSE2
 } // namespace escape_sse2
 #else
@@ -745,6 +857,29 @@ simdjson_really_inline size_t write_string_escaped(const std::string_view input,
     i += 32;
   }
   return size_t(escape_from(src, len, i, out) - initout);
+}
+
+simdjson_really_inline size_t escaped_string_length(const std::string_view input) noexcept {
+  using namespace escape_sse2;
+  const size_t len = input.size();
+  const uint8_t *src = reinterpret_cast<const uint8_t *>(input.data());
+  size_t extra = 0;
+
+  size_t i = 0;
+  while (i + 32 <= len) {
+    const __m256i word = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(src + i));
+    const __m256i flags = _mm256_or_si256(
+        _mm256_or_si256(_mm256_cmpeq_epi8(word, _mm256_set1_epi8(34)),   // '"'
+                        _mm256_cmpeq_epi8(word, _mm256_set1_epi8(92))),  // '\\'
+        _mm256_cmpeq_epi8(_mm256_subs_epu8(word, _mm256_set1_epi8(31)),
+                          _mm256_setzero_si256()));                      // control
+    const uint32_t mask = static_cast<uint32_t>(_mm256_movemask_epi8(flags));
+    if (simdjson_unlikely(mask != 0)) {
+      extra += escaped_extra_block(src, i, static_cast<uint64_t>(mask));
+    }
+    i += 32;
+  }
+  return len + extra + escaped_extra_from(src, len, i);
 }
 } // namespace escape_avx2
 #endif
