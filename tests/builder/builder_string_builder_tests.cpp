@@ -539,6 +539,80 @@ bool escape_write_string_escaped_exhaustive() {
     ASSERT_TRUE(check_escape_matches_reference(mixed));
   }
 
+  // Exercise the overlapping 4-byte, 8-byte, and 16-byte fast paths with
+  // distinct bytes so any off-by-one shift or prefix overwrite is caught.
+  auto make_distinct_safe = [](size_t n) {
+    static const char alphabet[] =
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&()*+,-./:;<=>?@[]^_`{|}~";
+    constexpr size_t alpha_len = sizeof(alphabet) - 1;
+    std::string s(n, ' ');
+    for (size_t k = 0; k < n; k++) {
+      s[k] = alphabet[k % alpha_len];
+    }
+    return s;
+  };
+  auto check_with_prefix = [](std::string_view in) -> bool {
+    simdjson::builder::string_builder sb;
+    sb.append_raw("PRE:");
+    sb.escape_and_append(in);
+    std::string_view got;
+    if (sb.view().get(got)) {
+      return false;
+    }
+    std::string expected("PRE:");
+    expected.append(reference_escape(in));
+    return got == expected;
+  };
+  for (size_t n = 0; n <= 64; n++) {
+    ASSERT_TRUE(check_with_prefix(make_distinct_safe(n)));
+  }
+  // For len >= 16 with a non-empty tail, exercise:
+  // 1) escapes before len - 16 (2-byte and 6-byte expansion) followed by a
+  //    clean 16-byte tail that triggers the overlapping 16-byte store,
+  // 2) escapes inside the overlapping prefix [len - 16, block_end) with a
+  //    clean remaining suffix, which must not clobber the earlier escape.
+  const char tail_specials[] = {'"', '\\', '\n', char(1)};
+  for (size_t n = 17; n <= 47; n++) {
+    if ((n & 15) == 0) {
+      continue;
+    }
+    const size_t block_end = n & ~size_t(15);
+    const size_t tail_start = n - 16;
+    for (char sp : tail_specials) {
+      // Escape right before the overlapping tail window (pos = n - 17).
+      {
+        std::string s = make_distinct_safe(n);
+        s[tail_start - 1] = sp;
+        ASSERT_TRUE(check_with_prefix(s));
+      }
+      // Escape at pos = 0, shifting output right before a clean tail.
+      {
+        std::string s = make_distinct_safe(n);
+        s[0] = sp;
+        ASSERT_TRUE(check_with_prefix(s));
+      }
+      // Dense escapes across all of [0, n - 16), followed by a clean 16B tail.
+      {
+        std::string s = make_distinct_safe(n);
+        for (size_t k = 0; k < tail_start; k++) {
+          s[k] = sp;
+        }
+        ASSERT_TRUE(check_with_prefix(s));
+      }
+      // Escape at the start and end of the overlapping prefix [n - 16, block_end).
+      {
+        std::string s = make_distinct_safe(n);
+        s[tail_start] = sp;
+        ASSERT_TRUE(check_with_prefix(s));
+      }
+      {
+        std::string s = make_distinct_safe(n);
+        s[block_end - 1] = sp;
+        ASSERT_TRUE(check_with_prefix(s));
+      }
+    }
+  }
+
   TEST_SUCCEED();
 }
 
