@@ -220,16 +220,25 @@ static simdjson_inline bool ends_token(const uint8_t *buf, uint32_t i) {
 // a token. This is never valid JSON, so scan() indexes such quotes like others
 // and they are removed here. Returns the new end. Not inlined, and static, so
 // that the members stay in registers in scan().
-static simdjson_never_inline uint32_t *remove_quotes_after_scalars(const uint8_t *buf, uint32_t *begin, uint32_t *end, bool unclosed_string) {
-  // An unclosed string keeps its index: the truncation in scan() drops it.
-  uint32_t *const last = unclosed_string ? end - 1 : end;
+static simdjson_never_inline uint32_t *remove_quotes_after_scalars(const uint8_t *buf, uint32_t *begin, uint32_t *end, bool keep_last) {
+  uint32_t *const last = keep_last ? end - 1 : end;
   uint32_t *out = begin;
   for (const uint32_t *in = begin; in != last; in++) {
     const uint32_t i = *in;
     if (buf[i] != '"' || i == 0 || ends_token(buf, i - 1)) { *out++ = i; }
   }
-  if (unclosed_string) { *out++ = *last; }
+  if (keep_last) { *out++ = *last; }
   return out;
+}
+
+static const uint32_t QUOTE_AFTER_SCALAR = 1;
+static const uint32_t QUOTE_AFTER_LONE_RS = 2;
+
+// Classifies the quote that follows the scalar at [start, last]. Returns 0 when
+// the quote is escaped.
+static simdjson_never_inline uint32_t classify_touching_quote(const uint8_t *buf, uint32_t start, uint32_t last) {
+  if (buf[last] == 0x1E && start == last) { return QUOTE_AFTER_LONE_RS; }
+  return ends_with_odd_backslashes(buf, last) ? 0 : QUOTE_AFTER_SCALAR;
 }
 
 // Returns true if the string is unclosed.
@@ -264,7 +273,7 @@ simdjson_inline bool validate_string() {
 //
 simdjson_warn_unused simdjson_inline error_code scan() {
   bool unclosed_string = false;
-  bool quote_after_scalar = false;
+  uint32_t touching_quotes = 0;
   for (;idx<len;idx++) {
     do {
       if (!char_is_space(buf[idx])) { break; }
@@ -285,19 +294,23 @@ simdjson_warn_unused simdjson_inline error_code scan() {
       // validate_string().
       add_structural();
       while (idx+1<len && !char_is_space_or_operator(buf[idx+1])) {
-        if (simdjson_unlikely(buf[idx+1] == '"') && !ends_with_odd_backslashes(buf, idx)) {
-          // A quote right after RS starts the next record. The sequence filter
-          // accepts it indexed or not, so this does not need compaction.
-          // A quote glued to a real scalar still does.
-          if (buf[idx] != 0x1E) { quote_after_scalar = true; }
-          break;
+        if (simdjson_unlikely(buf[idx+1] == '"')) {
+          const uint32_t kind = classify_touching_quote(buf, *(next_structural_index - 1), idx);
+          touching_quotes |= kind;
+          if (kind != 0) { break; }
         }
         idx++;
       }
     }
   }
-  if (simdjson_unlikely(quote_after_scalar)) {
-    next_structural_index = remove_quotes_after_scalars(buf, parser.structural_indexes.get(), next_structural_index, unclosed_string);
+  const bool json_sequence = partial == stage1_mode::json_sequence_partial || partial == stage1_mode::json_sequence_final;
+  // The sequence filter accepts the quote after a lone RS, indexed or not.
+  if (json_sequence) { touching_quotes &= ~QUOTE_AFTER_LONE_RS; }
+  if (simdjson_unlikely(touching_quotes != 0)) {
+    // The truncation below drops the last index when a string is unclosed. As in
+    // the SIMD kernels, that is the scalar when the quote touches one. The JSON
+    // sequence modes need the position of the quote instead.
+    next_structural_index = remove_quotes_after_scalars(buf, parser.structural_indexes.get(), next_structural_index, unclosed_string && json_sequence);
   }
   // We pad beyond.
   // https://github.com/simdjson/simdjson/issues/906
