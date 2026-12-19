@@ -2863,8 +2863,37 @@ namespace document_stream_tests {
     return true;
   }
 
+  // A partial batch must not drop a mismatched document that ends at a root
+  // comma. The next batch starts after that comma, so the document would
+  // otherwise never be parsed.
+  bool comma_delimited_partial_reports_mismatched_brackets() {
+    std::cout << "Running " << __func__ << std::endl;
+    const std::string prefix = R"({"a":1},{"b":2},{"c":3},{"d":4},{],)";
+    const std::string body = prefix + R"({"e":5})";
+    const auto json = simdjson::padded_string(body);
+    for (size_t batch_size : {prefix.size(), size_t(100000)}) {
+      simdjson::dom::parser parser;
+      simdjson::dom::document_stream stream;
+      ASSERT_SUCCESS(parser.parse_many(json, batch_size, simdjson::stream_format::comma_delimited).get(stream));
+      size_t objects = 0;
+      bool saw_error = false;
+      for (auto doc : stream) {
+        simdjson::dom::element element;
+        if (doc.get(element)) { saw_error = true; break; }
+        objects++;
+      }
+      if (!saw_error || objects != 4) {
+        std::cerr << "batch " << batch_size << ": objects " << objects
+                  << " error " << saw_error << std::endl;
+        return false;
+      }
+    }
+    return true;
+  }
+
   bool run() {
     return fallback_stream_rejects_bad_utf8_at_end() &&
+           comma_delimited_partial_reports_mismatched_brackets() &&
            move_started_stream() &&
            stream_does_not_read_past_batch() &&
            json_sequence_tests() &&
