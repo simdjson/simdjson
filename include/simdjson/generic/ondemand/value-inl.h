@@ -333,8 +333,14 @@ simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
   json_iterator &json_iter = iter.json_iter();
   const uint8_t *const json = iter.peek_start();
   // The escaped strings of the value go where reading it would put them, so that the string
-  // buffer has room for them however many times the value is visited.
-  uint8_t *const string_buf_loc = json_iter._string_buf_loc;
+  // buffer has room for them however many times the value is visited. Put the cursor back on
+  // every exit, including when the visitor throws.
+  uint8_t *&string_buf_loc = json_iter._string_buf_loc;
+  struct restore_string_buf {
+    uint8_t *&loc;
+    uint8_t *saved;
+    ~restore_string_buf() { loc = saved; }
+  } restore{string_buf_loc, string_buf_loc};
   error_code error;
   switch (*json) {
     case '{': case '[':
@@ -362,7 +368,6 @@ simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
       error = json_iter.visit_scalar(json, visitor);
       break;
   }
-  json_iter._string_buf_loc = string_buf_loc;
   return error;
 }
 

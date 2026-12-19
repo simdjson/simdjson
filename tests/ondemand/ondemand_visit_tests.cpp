@@ -501,6 +501,47 @@ namespace visit_tests {
     ASSERT_EQUAL(again.rec.out, events);
     TEST_SUCCEED();
   }
+
+  // Throws after the escaped string has been copied into the string buffer.
+  struct throw_on_long_string : recording_visitor {
+    error_code on_string(std::string_view value) {
+      if (value.size() > 16) { throw std::runtime_error("visitor failure"); }
+      return recording_visitor::on_string(value);
+    }
+  };
+
+  // A throw must not keep the string-buffer cursor. Later visits and the next
+  // field reuse the same buffer space.
+  bool throwing_value_visit_keeps_string_buffer() {
+    TEST_START();
+    const size_t n = 4096;
+    std::string text = "{\"a\":\"";
+    text.append(2 * n, '\\'); // n JSON escapes, each one backslash
+    text.append("\",\"b\":\"z\\n\"}");
+    padded_string json(text);
+    ondemand::parser parser;
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::value value;
+    ASSERT_SUCCESS(doc["a"].get(value));
+    throw_on_long_string visitor;
+    for (int i = 0; i < 6; i++) {
+      bool thrown = false;
+      try {
+        if (value.visit(visitor)) { return false; }
+      } catch (const std::runtime_error &) {
+        thrown = true;
+      }
+      ASSERT_TRUE(thrown);
+    }
+    std::string_view a;
+    ASSERT_SUCCESS(value.get(a));
+    ASSERT_EQUAL(a, std::string(n, '\\'));
+    std::string_view b;
+    ASSERT_SUCCESS(doc["b"].get(b));
+    ASSERT_EQUAL(b, "z\n");
+    TEST_SUCCEED();
+  }
 #endif
 
   bool result_forwarding() {
@@ -1130,6 +1171,7 @@ namespace visit_tests {
            readable_root_scalar_after_visit() &&
 #if SIMDJSON_EXCEPTIONS
            throwing_visitor_propagates() &&
+           throwing_value_visit_keeps_string_buffer() &&
 #endif
            result_forwarding() &&
            garbage_padding() &&
