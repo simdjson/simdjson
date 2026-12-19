@@ -281,6 +281,14 @@ simdjson_really_inline bool should_serialize(const V &value) {
   }
 }
 
+// True when T can be flattened: a structure serialized member by member.
+template <class T>
+constexpr bool flattenable_type =
+    !concepts::container_but_not_string<T> && !concepts::string_view_keyed_map<T> &&
+    !concepts::appendable_containers<T> && !concepts::optional_type<T> &&
+    !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
+    !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
+
 // Serialize a member value, through its with<Adapter> annotation when the
 // adapter provides a serialize function.
 template <auto dm, class W, typename V>
@@ -300,14 +308,6 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
     atom(w, value);
   }
 }
-
-// True when T can be flattened: a structure serialized member by member.
-template <class T>
-constexpr bool flattenable_type =
-    !concepts::container_but_not_string<T> && !concepts::string_view_keyed_map<T> &&
-    !concepts::appendable_containers<T> && !concepts::optional_type<T> &&
-    !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
-    !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
 
 // Write the "key":value pairs of the members of t (without the braces), each
 // preceded by a comma unless it is the first one. The members of a member
