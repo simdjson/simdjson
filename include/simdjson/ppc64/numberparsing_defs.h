@@ -10,12 +10,6 @@
 
 #include <cstring>
 
-#if defined(__linux__)
-#include <byteswap.h>
-#elif defined(__FreeBSD__)
-#include <sys/endian.h>
-#endif
-
 namespace simdjson {
 namespace ppc64 {
 namespace numberparsing {
@@ -25,13 +19,6 @@ namespace numberparsing {
 static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
   uint64_t val;
   std::memcpy(&val, chars, sizeof(uint64_t));
-#ifdef __BIG_ENDIAN__
-#if defined(__linux__)
-  val = bswap_64(val);
-#elif defined(__FreeBSD__)
-  val = bswap64(val);
-#endif
-#endif
   return internal::parse_eight_digits_swar(val);
 }
 
