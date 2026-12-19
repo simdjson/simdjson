@@ -330,16 +330,32 @@ namespace document_stream_tests {
     simdjson::get_active_implementation() = active;
     return true;
   }
-  bool json_sequence_quote_after_scalar_and_rs() {
+  bool quote_after_record_separator() {
     std::cout << "Running " << __func__ << std::endl;
-    const simdjson::padded_string input(std::string("1\x1e\"a\""));
+    struct test_case {
+      std::string input;
+      simdjson::stage1_mode mode;
+      uint32_t expected;
+      bool fallback_only;
+    };
+    // In a JSON sequence, the quote starts a record even when the RS touches a
+    // scalar. The other kernels miss that record.
+    const test_case cases[] = {
+        {"1\x1e\"a\"", simdjson::stage1_mode::streaming_final, 1, false},
+        {"\x1e\x1e\"a\"", simdjson::stage1_mode::json_sequence_final, 1, false},
+        {"\x1etrue\x1e\"a\"\n", simdjson::stage1_mode::json_sequence_final, 2, true},
+        {"\x1etrue\x1e\"a\"\n\x1e" "1\"b\"\n", simdjson::stage1_mode::json_sequence_final, 3, true}};
     for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
       if (!impl->supported_by_runtime_system()) { continue; }
       std::cout << "    " << impl->name() << std::endl;
-      std::unique_ptr<simdjson::internal::dom_parser_implementation> parser;
-      ASSERT_SUCCESS(impl->create_dom_parser_implementation(input.size(), 16, parser));
-      ASSERT_SUCCESS(parser->stage1(reinterpret_cast<const uint8_t *>(input.data()), input.size(), simdjson::stage1_mode::json_sequence_final));
-      ASSERT_EQUAL(parser->n_structural_indexes, 1);
+      for (const test_case &c : cases) {
+        if (c.fallback_only && impl->name() != "fallback") { continue; }
+        const simdjson::padded_string input(c.input);
+        std::unique_ptr<simdjson::internal::dom_parser_implementation> parser;
+        ASSERT_SUCCESS(impl->create_dom_parser_implementation(input.size(), 16, parser));
+        ASSERT_SUCCESS(parser->stage1(reinterpret_cast<const uint8_t *>(input.data()), input.size(), c.mode));
+        ASSERT_EQUAL(parser->n_structural_indexes, c.expected);
+      }
     }
     return true;
   }
@@ -2841,7 +2857,7 @@ namespace document_stream_tests {
            scalar_followed_by_string_is_one_document() &&
            stream_error_same_on_every_kernel() &&
            unclosed_string_after_scalar_same_on_every_kernel() &&
-           json_sequence_quote_after_scalar_and_rs() &&
+           quote_after_record_separator() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&
