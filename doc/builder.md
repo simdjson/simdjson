@@ -394,6 +394,9 @@ is a compile-time error.
 A requested member is written as `to_json` would write it: it is left out when
 its `skip_serializing_if` predicate is true, and its `with<Adapter>` serializer
 is used.
+Requesting a member annotated with `flatten` by its name writes all of its
+members in place, as `to_json` does; each of its members can also be requested
+by its JSON key.
 
 ### Without `string_buffer` instance but with explicit error handling
 

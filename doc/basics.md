@@ -1419,6 +1419,8 @@ before the failure are kept and no extra element is added. A `std::unique_ptr<T>
 `std::shared_ptr<T>` is left unchanged (so it stays null if it was null).
 If you never throw, mark your `tag_invoke` function `noexcept`: the `get<T>()` methods then
 remain `noexcept` for your type.
+The `extract_into` methods are always `noexcept`: an exception thrown from a `tag_invoke`
+function that they call ends the program with `std::terminate`.
 
 Exceptions also propagate out of structs deserialized through static reflection (C++26):
 if a member's type has a throwing `tag_invoke`, `get<T>()` for the enclosing struct is
@@ -1676,9 +1678,24 @@ applying `rename`, `rename_all` and `alias` (see
 [Customizing (de)serialization with annotations](#customizing-deserialization-with-annotations)).
 A requested name must match exactly one member that can be deserialized: a
 name that matches no member, or only a member marked `skip`,
-`skip_deserializing` or `const`, is a compile-time error. A requested
-member whose JSON key is missing from the document still fails with
-`NO_SUCH_FIELD`, unless the member is optional.
+`skip_deserializing` or `const`, is a compile-time error. A member with
+aliases can be requested by any of its keys, and is then looked up under all of
+them. A requested member is read as `get()` would read it: its
+`with<Adapter>` deserializer is used, and when its JSON key is missing, a `default_value` or `default_from`
+annotation applies. Without such an annotation, a missing key fails with
+`NO_SUCH_FIELD`, unless the member is optional. A member annotated with
+`flatten` has no JSON key of its own: requesting it by its name reads all of
+its members from the object, and each of its members can also be requested by
+its JSON key.
+
+`extract_into` is `noexcept`. The `deserialize` function of a `with<Adapter>`
+annotation and a `default_from` factory used by `extract_into` must be
+`noexcept`, or compilation fails. This includes the annotations of the
+structures nested in a requested member. A custom `tag_invoke` deserializer (see
+[Use `tag_invoke` for custom types](#2-use-tag_invoke-for-custom-types-c20)) is not
+checked: if one that `extract_into` calls throws, the program ends with
+`std::terminate`. Report errors from such a function with an error code, and
+mark it `noexcept`.
 
 
 
@@ -1949,7 +1966,7 @@ struct yes_no {
   static void serialize(simdjson::builder::string_builder &b, const bool &v) {
     b.append_raw(v ? "\"yes\"" : "\"no\"");
   }
-  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) noexcept {
     std::string_view s;
     SIMDJSON_TRY(v.get_string().get(s));
     if (s == "yes") { out = true; return simdjson::SUCCESS; }
