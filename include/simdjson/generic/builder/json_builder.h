@@ -915,6 +915,8 @@ string_builder& operator<<(string_builder& b, const Z& z) {
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
+  static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
+                "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';
@@ -922,15 +924,18 @@ void extract_from(string_builder &b, const T &obj) {
   // Iterate through all members of T using reflection
   static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
   template for (constexpr auto mem : members) {
-    if constexpr (std::meta::is_public(mem)) {
-      static constexpr std::string_view key = std::define_static_string(std::meta::identifier_of(mem));
+    if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
+      // The requested JSON key (the member's JSON key after rename / rename_all,
+      // or one of its aliases) accepted by this member, if any.
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
 
       // Only serialize this field if it's in our list of requested fields
-      if constexpr (((FieldNames.view() == key) || ...)) {
+      if constexpr (requested.found) {
+        static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
         static constexpr auto first_key = std::define_static_string(
-            constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
+            constevalutil::consteval_to_quoted_escaped(key) + ":");
         static constexpr auto rest_key = std::define_static_string(
-            std::string(",") + constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
+            std::string(",") + constevalutil::consteval_to_quoted_escaped(key) + ":");
         constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
         constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
         if (!w.ensure(rest_key_len)) { w.sync(); return; }

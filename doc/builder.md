@@ -386,6 +386,12 @@ std::string json_result = simdjson::extract_from<"year", "price">(car);
 // if(error) { /* error handling */ }
 ```
 
+The field names given to `extract_from` are the JSON keys of the members, after
+applying `rename`, `rename_all` and `alias`, and the output uses those JSON keys.
+A requested name must match exactly one member that can be serialized: a name
+that matches no member, or only a member marked `skip` or `skip_serializing`,
+is a compile-time error.
+
 ### Without `string_buffer` instance but with explicit error handling
 
 If prefer a version without exceptions and explicit error handling, you can use the following
