@@ -43,6 +43,36 @@ is no need to set architecture-specific flags yourself (e.g., `-mavx2`, `/AVX2` 
 older processors. _Note:_ for POWER9 processors make sure you compile it with `-mcpu=power9` and `-mtune=power9` to
 get maximum performance.
 
+### x86-64 microarchitecture levels
+
+The [x86-64 microarchitecture levels](https://en.wikipedia.org/wiki/X86-64#Microarchitecture_levels)
+are baselines that compilers can target with `-march=x86-64-v2`, `-march=x86-64-v3` or
+`-march=x86-64-v4`, and that some Linux distributions build their packages for. Roughly,
+x86-64-v2 adds SSE4.2, x86-64-v3 adds AVX2 and x86-64-v4 adds AVX-512.
+
+None of these levels includes PCLMULQDQ (carry-less multiplication), which the `westmere`,
+`haswell` and `icelake` kernels require. Stage 1 is dispatched at runtime and is not affected, but
+much of the On-Demand code is inlined into your program and uses the *builtin* kernel, which is
+selected at compile time from your compiler flags. With GCC and clang, a build for any of these
+levels therefore gets the `fallback` builtin kernel.
+
+If every processor your program runs on supports PCLMULQDQ, you can add `-mpclmul`: the builtin
+kernel becomes `westmere` with x86-64-v2 and `haswell` with x86-64-v3 or x86-64-v4 (`icelake` with
+x86-64-v4 if you also add `-mavx512vbmi2`).
+
+**Warning:** do not add `-mpclmul` unless you control every machine your program runs on. A
+processor can support everything in a level and still lack PCLMULQDQ. This happens in particular
+in virtual machines: for example, the Proxmox VE CPU types `x86-64-v2`, `x86-64-v2-AES`,
+`x86-64-v3` and `x86-64-v4` do not expose PCLMULQDQ to the guest. If simdjson itself is built
+with `-mpclmul`, the `fallback` kernel is not compiled, so on such a processor no kernel is
+supported and parsing fails with `UNSUPPORTED_ARCHITECTURE`. In particular, do not add `-mpclmul`
+to software that you distribute, such as a package for a Linux distribution.
+
+Note that `simdjson::builtin_implementation()` is compiled into the simdjson library. If you build
+the library and your application with different flags, it reports the builtin kernel of the
+library, not the one inlined into your code. To check the latter, test the macro in a file of your
+application, e.g., `#if SIMDJSON_BUILTIN_IMPLEMENTATION_IS(haswell)`.
+
 ### LoongArch: LSX and LASX
 
 On Loongson processors, simdjson uses the LSX kernel (128-bit) by default, even when the processor
