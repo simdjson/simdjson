@@ -18,6 +18,11 @@ if(SIMDJSON_SANITIZE_UNDEFINED)
   add_link_options(-fsanitize=undefined -fno-sanitize-recover=all)
 endif()
 
+# The sanitizers use gold with GCC when it is there. Some systems do not have it
+# (e.g., the gcc:16 container).
+find_program(SIMDJSON_GOLD_LINKER NAMES ld.gold)
+mark_as_advanced(SIMDJSON_GOLD_LINKER)
+
 option(SIMDJSON_SANITIZE "Sanitize addresses" OFF)
 if(SIMDJSON_SANITIZE)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
@@ -53,7 +58,7 @@ undefined behavior.")
   endif()
 
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
@@ -69,7 +74,7 @@ if(SIMDJSON_SANITIZE_MEMORY)
       -fsanitize=memory -fno-sanitize-recover=all
   )
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
@@ -85,7 +90,7 @@ and the undefined-behavior sanitizer.")
   )
 
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
