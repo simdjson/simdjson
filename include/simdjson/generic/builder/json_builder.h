@@ -288,6 +288,14 @@ simdjson_really_inline bool should_serialize(const V &value) {
   }
 }
 
+// True when T can be flattened: a structure serialized member by member.
+template <class T>
+constexpr bool flattenable_type =
+    !concepts::container_but_not_string<T> && !concepts::string_view_keyed_map<T> &&
+    !concepts::appendable_containers<T> && !concepts::optional_type<T> &&
+    !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
+    !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
+
 // Serialize a member value, through its with<Adapter> annotation when the
 // adapter provides a serialize function.
 template <auto dm, class W, typename V>
@@ -344,10 +352,7 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
         if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
           static_assert(std::meta::is_class_type(simdjson::detail::flattened_type(dm)));
           using flattened = std::remove_cvref_t<decltype(t.[:dm:])>;
-          static_assert(!concepts::container_but_not_string<flattened> && !concepts::string_view_keyed_map<flattened> &&
-                        !concepts::appendable_containers<flattened> && !concepts::optional_type<flattened> &&
-                        !concepts::smart_pointer<flattened> && !std::is_same_v<flattened, std::string> &&
-                        !std::is_same_v<flattened, std::string_view> && !require_custom_serialization<flattened>,
+          static_assert(flattenable_type<flattened>,
                         "simdjson::flatten requires a member whose type is a structure serialized member by member");
           atom_fields(w, t.[:dm:], first);
         } else {
@@ -911,41 +916,69 @@ string_builder& operator<<(string_builder& b, const Z& z) {
   return b;
 }
 
+namespace annotation_detail {
+
+// extract_from: write the "key":value pairs of the members of obj requested by
+// FieldNames, each preceded by a comma unless it is the first one. Requesting a
+// flattened member writes all of its members, as atom_fields does.
+template <constevalutil::fixed_string... FieldNames, class T>
+simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first) {
+  static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+  template for (constexpr auto mem : members) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
+      // The requested JSON key (the member's JSON key after rename / rename_all,
+      // or one of its aliases) accepted by this member, if any.
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
+
+      if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        static_assert(flattenable_type<std::remove_cvref_t<decltype(obj.[:mem:])>>,
+                      "simdjson::flatten requires a member whose type is a structure serialized member by member");
+        if (should_serialize<mem>(obj.[:mem:])) {
+          if constexpr (requested.found) {
+            atom_fields(w, obj.[:mem:], first);
+          } else {
+            extract_fields<FieldNames...>(w, obj.[:mem:], first);
+          }
+        }
+      } else if constexpr (requested.found) {
+        // Only serialize this field if it is in our list of requested fields
+        if (should_serialize<mem>(obj.[:mem:])) {
+          static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
+          static constexpr auto first_key = std::define_static_string(
+              constevalutil::consteval_to_quoted_escaped(key) + ":");
+          static constexpr auto rest_key = std::define_static_string(
+              std::string(",") + constevalutil::consteval_to_quoted_escaped(key) + ":");
+          constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
+          constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
+          if (!w.ensure(rest_key_len)) { return; }
+          if (first) {
+            std::memcpy(w.ptr + w.pos, first_key, first_key_len);
+            w.pos += first_key_len;
+          } else {
+            std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
+            w.pos += rest_key_len;
+          }
+          first = false;
+          atom_member<mem>(w, obj.[:mem:]);
+        }
+      }
+    }
+  };
+}
+
+} // namespace annotation_detail
+
 // extract_from: Serialize only specific fields from a struct to JSON
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
+  static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
+                "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';
   bool first = true;
-  // Iterate through all members of T using reflection
-  static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
-  template for (constexpr auto mem : members) {
-    if constexpr (std::meta::is_public(mem)) {
-      static constexpr std::string_view key = std::define_static_string(std::meta::identifier_of(mem));
-
-      // Only serialize this field if it's in our list of requested fields
-      if constexpr (((FieldNames.view() == key) || ...)) {
-        static constexpr auto first_key = std::define_static_string(
-            constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
-        static constexpr auto rest_key = std::define_static_string(
-            std::string(",") + constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
-        constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
-        constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
-        if (!w.ensure(rest_key_len)) { w.sync(); return; }
-        if (first) {
-          std::memcpy(w.ptr + w.pos, first_key, first_key_len);
-          w.pos += first_key_len;
-        } else {
-          std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
-          w.pos += rest_key_len;
-        }
-        first = false;
-        atom(w, obj.[:mem:]);
-      }
-    }
-  };
+  annotation_detail::extract_fields<FieldNames...>(w, obj, first);
 
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '}';

@@ -42,6 +42,8 @@
 #include <string_view>
 #include <vector>
 
+#include "simdjson/constevalutil.h"
+
 namespace simdjson {
 
 // Structural compile-time string -- char array avoids the pointer-based
@@ -326,6 +328,36 @@ consteval std::vector<std::string_view> json_key_names(std::meta::info entity) {
   return names;
 }
 
+// Whether extract_into (deserializing) or extract_from (serializing) may use
+// data member `mem`: public, not skipped in that direction, and non-const when
+// deserializing.
+consteval bool is_extractable_member(std::meta::info mem, bool deserializing) {
+  if (!std::meta::is_public(mem) || has_annotation(mem, ^^skip_tag)) { return false; }
+  if (deserializing) {
+    return !std::meta::is_const(mem) && !has_annotation(mem, ^^skip_deserializing_tag);
+  }
+  return !has_annotation(mem, ^^skip_serializing_tag);
+}
+
+// The JSON key accepted by data member or enumerator `entity` (its JSON key
+// after rename / rename_all, followed by its aliases) that is one of Requested.
+// `found` is a separate flag: with -fsanitize=undefined, GCC does not accept a
+// comparison of `key` with nullptr in a constant expression.
+struct requested_key_result {
+  bool found;
+  const char *key;
+};
+
+template <constevalutil::fixed_string... Requested>
+consteval requested_key_result requested_json_key(std::meta::info entity) {
+  for (std::string_view name : json_key_names(entity)) {
+    if (((name == Requested.view()) || ...)) {
+      return {true, std::define_static_string(name)};
+    }
+  }
+  return {false, nullptr};
+}
+
 #if !defined(__cpp_exceptions)
 // Without exceptions, consteval code cannot throw std::meta::exception. It
 // calls one of these functions instead: they are not constexpr, so the
@@ -356,6 +388,36 @@ consteval std::meta::info flattened_type(std::meta::info mem) {
 #endif
   }
   return type;
+}
+
+// Append the names that extract_into (deserializing) or extract_from accept for
+// the extractable members of `type`: the JSON keys and aliases of its members
+// and, for a flattened member, its own name followed by those of its members.
+consteval void append_extractable_names(std::meta::info type, bool deserializing, std::vector<std::string_view> &names) {
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
+    if (!is_extractable_member(mem, deserializing)) { continue; }
+    for (std::string_view name : json_key_names(mem)) { names.push_back(name); }
+    if (has_annotation(mem, ^^flatten_tag)) {
+      append_extractable_names(flattened_type(mem), deserializing, names);
+    }
+  }
+}
+
+// True when each of Requested is accepted by exactly one extractable member of
+// `type` (see append_extractable_names).
+template <constevalutil::fixed_string... Requested>
+consteval bool requested_json_keys_match_members(std::meta::info type, bool deserializing) {
+  std::vector<std::string_view> accepted;
+  append_extractable_names(type, deserializing, accepted);
+  std::string_view requested[] = {Requested.view()...};
+  for (std::string_view name : requested) {
+    size_t matches = 0;
+    for (std::string_view key : accepted) {
+      if (key == name) { matches++; }
+    }
+    if (matches != 1) { return false; }
+  }
+  return true;
 }
 
 // The single data member of a structure annotated with transparent: the only
