@@ -245,8 +245,8 @@ simdjson_inline bool validate_string() {
       return false;
     }
     if (buf[idx] == '\\') {
-      // At the end of the input, this reads the padding.
-      if (simdjson_unlikely(buf[idx + 1] < 0x20) && idx + 1 < len) { unescaped_chars = true; }
+      // Length first. parse_unpadded has no byte past len.
+      if (idx + 1 < len && simdjson_unlikely(buf[idx + 1] < 0x20)) { unescaped_chars = true; }
       idx += 2;
     } else if (simdjson_unlikely(buf[idx] & 0x80)) {
       validate_utf8_character();
@@ -286,7 +286,10 @@ simdjson_warn_unused simdjson_inline error_code scan() {
       add_structural();
       while (idx+1<len && !char_is_space_or_operator(buf[idx+1])) {
         if (simdjson_unlikely(buf[idx+1] == '"') && !ends_with_odd_backslashes(buf, idx)) {
-          quote_after_scalar = true;
+          // A quote right after RS starts the next record. The sequence filter
+          // accepts it indexed or not, so this does not need compaction.
+          // A quote glued to a real scalar still does.
+          if (buf[idx] != 0x1E) { quote_after_scalar = true; }
           break;
         }
         idx++;
