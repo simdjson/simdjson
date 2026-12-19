@@ -408,9 +408,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
