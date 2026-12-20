@@ -430,6 +430,24 @@ bool complex_case() {
   TEST_SUCCEED();
 }
 
+// Without exceptions, operator<< on a document_reference was declared but
+// never defined, so this did not build.
+bool print_document_reference() {
+  TEST_START();
+  ondemand::parser parser;
+  auto json = R"( [1] {"a":2} )"_padded;
+  ondemand::document_stream stream;
+  ASSERT_SUCCESS( parser.iterate_many(json).get(stream) );
+  std::ostringstream oss;
+  for (auto result : stream) {
+    ondemand::document_reference doc;
+    ASSERT_SUCCESS( result.get(doc) );
+    oss << doc;
+  }
+  ASSERT_EQUAL(oss.str(), R"([1]{"a":2})");
+  TEST_SUCCEED();
+}
+
 bool run() {
   return
       empty_object() &&
@@ -444,6 +462,7 @@ bool run() {
       at_start_array() &&
       in_middle_array() &&
       at_array_end() &&
+      print_document_reference() &&
 #if SIMDJSON_EXCEPTIONS
       issue1607() &&
       minify_demo() &&

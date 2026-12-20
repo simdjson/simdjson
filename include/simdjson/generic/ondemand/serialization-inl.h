@@ -27,18 +27,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::document& x) noexcept {
+namespace SIMDJSON_IMPLEMENTATION {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace SIMDJSON_IMPLEMENTATION
+
+inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::document& x) noexcept {
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::document_reference& x) noexcept {
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::value& x) noexcept {
@@ -74,117 +107,60 @@ inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION:
 }
 
 inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(SIMDJSON_IMPLEMENTATION::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return SIMDJSON_IMPLEMENTATION::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace SIMDJSON_IMPLEMENTATION { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::SIMDJSON_IMPLEMENTATION::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::SIMDJSON_IMPLEMENTATION::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -194,41 +170,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::SIMDJSON_IMPLEMENTATION::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::SIMDJSON_IMPLEMENTATION::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::SIMDJSON_IMPLEMENTATION::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::SIMDJSON_IMPLEMENTATION::ondemand
