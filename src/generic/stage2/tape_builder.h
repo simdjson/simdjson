@@ -100,24 +100,21 @@ private:
   simdjson_inline void on_end_string(uint8_t *dst) noexcept;
 }; // struct tape_builder_impl
 
-// Thin, non-templated entry so each architecture's stage2() keeps calling
+// Thin entry so each architecture's stage2() keeps calling
 // tape_builder::parse_document<STREAMING> unchanged. It chooses the bounds-safe
 // (unpadded) or the regular (padded) tape_builder_impl ONCE per document, so the
 // choice is a compile-time constant inside the walk: the padded path carries no
-// extra branch or load (see tape_builder_impl::visit_string).
+// extra branch or load (see tape_builder_impl::visit_string). Each walk is a
+// function of its own (build_tape), so that the compiler allocates the
+// registers of each one independently.
 struct tape_builder {
-  template<bool STREAMING>
+  template<bool STREAMING, bool BOUNDED = false>
   simdjson_warn_unused static simdjson_inline error_code parse_document(
       dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
-    dom_parser.doc = &doc;
-    json_iterator iter(dom_parser, STREAMING ? dom_parser.next_structural_index : 0);
     if (dom_parser._unpadded) {
-      tape_builder_impl<true> builder(doc);
-      return iter.walk_document<STREAMING, true>(builder);
-    } else {
-      tape_builder_impl<false> builder(doc);
-      return iter.walk_document<STREAMING, false>(builder);
+      return build_tape<STREAMING, /*UNPADDED=*/true, BOUNDED>(dom_parser, doc);
     }
+    return build_tape<STREAMING, /*UNPADDED=*/false, BOUNDED>(dom_parser, doc);
   }
 
   // The stage 2 entry points of dom::document_stream, which picks one per batch
@@ -131,17 +128,18 @@ struct tape_builder {
   // A document of a stream batch that stage 2 must bound to its structural
   // indexes (see internal::dom_parser_implementation::_bounded_batch).
   simdjson_warn_unused static simdjson_never_inline error_code parse_next_bounded_document(
-      internal::dom_parser_implementation &_dom_parser, dom::document &doc) noexcept {
-    dom_parser_implementation &dom_parser = static_cast<dom_parser_implementation &>(_dom_parser);
+      internal::dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
+    return parse_document</*STREAMING=*/true, /*BOUNDED=*/true>(static_cast<dom_parser_implementation &>(dom_parser), doc);
+  }
+
+private:
+  template<bool STREAMING, bool UNPADDED, bool BOUNDED>
+  simdjson_warn_unused static simdjson_never_inline error_code build_tape(
+      dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
     dom_parser.doc = &doc;
-    json_iterator iter(dom_parser, dom_parser.next_structural_index);
-    if (dom_parser._unpadded) {
-      tape_builder_impl<true> builder(doc);
-      return iter.walk_document<true, true, true>(builder);
-    } else {
-      tape_builder_impl<false> builder(doc);
-      return iter.walk_document<true, false, true>(builder);
-    }
+    json_iterator iter(dom_parser, STREAMING ? dom_parser.next_structural_index : 0);
+    tape_builder_impl<UNPADDED> builder(doc);
+    return iter.walk_document<STREAMING, UNPADDED, BOUNDED>(builder);
   }
 };
 
@@ -277,30 +275,42 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
   return err;
 }
 
-template <bool UNPADDED>
-simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::visit_root_number(json_iterator &iter, const uint8_t *value) noexcept {
-  //
-  // We need to make a copy to make sure that the string is space terminated.
-  // This is not about padding the input, which should already padded up
-  // to len + SIMDJSON_PADDING. However, we have no control at this stage
-  // on how the padding was done. What if the input string was padded with nulls?
-  // It is quite common for an input string to have an extra null character (C string).
-  // We do not want to allow 9\0 (where \0 is the null character) inside a JSON
-  // document, but the string "9\0" by itself is fine. So we make a copy and
-  // pad the input with spaces when we know that there is just one input element.
-  // This copy is relatively expensive, but it will almost never be called in
-  // practice unless you are in the strange scenario where you have many JSON
-  // documents made of single atoms.
-  //
-  // In a stream, the input goes on with other documents: copy up to the next
-  // structural only, not to the end of the batch.
-  const size_t len = (std::min)(iter.remaining_len(), size_t(*iter.next_structural) - size_t(*(iter.next_structural - 1)));
-  std::unique_ptr<uint8_t[]>copy(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
-  if (copy.get() == nullptr) { return MEMALLOC; }
+// Parses a number that is the whole document from a space-padded copy. A new padded builder is enough,
+// because the string buffer is still empty and nothing needs its position afterwards. The iterator is
+// passed by value and the tape position returned, so that the caller can keep them in registers. A copy
+// of the iterator is enough, because visit_number() does not advance it.
+// Not a simdjson_result: GCC 14 and older give its get() the target of the first kernel that uses this
+// type, although it contains no SIMD, and then cannot inline it into a kernel with fewer instruction sets.
+simdjson_warn_unused simdjson_never_inline std::pair<uint64_t *, error_code> copy_and_parse_root_number(
+    json_iterator iter, const uint8_t *value, size_t len, uint64_t *next_tape_loc) noexcept {
+  std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
+  if (copy.get() == nullptr) {
+    return {nullptr, MEMALLOC};
+  }
   std::memcpy(copy.get(), value, len);
   std::memset(copy.get() + len, ' ', SIMDJSON_PADDING);
-  error_code error = visit_number(iter, copy.get());
-  return error;
+
+  tape_builder_impl<false> builder(*iter.dom_parser.doc);
+  builder.tape.next_tape_loc = next_tape_loc;
+  const error_code error = builder.visit_number(iter, copy.get());
+  if (error) {
+    return {nullptr, error};
+  }
+  return {builder.tape.next_tape_loc, SUCCESS};
+}
+
+template <bool UNPADDED>
+simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::visit_root_number(json_iterator &iter, const uint8_t *value) noexcept {
+  // The number parser needs a character that ends the number. The input may have none: its padding
+  // can hold anything, such as the null character of a C string, or be absent. In a stream, the
+  // input goes on with other documents: copy up to the next structural only, not to the end of the
+  // batch.
+  const size_t len = (std::min)(iter.remaining_len(), size_t(*iter.next_structural) - size_t(*(iter.next_structural - 1)));
+  const std::pair<uint64_t *, error_code> result = copy_and_parse_root_number(iter, value, len, tape.next_tape_loc);
+  if (!result.second) {
+    tape.next_tape_loc = result.first;
+  }
+  return result.second;
 }
 
 template <bool UNPADDED>

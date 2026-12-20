@@ -1,6 +1,8 @@
 #include "simdjson.h"
 #include "test_macros.h"
 #include <sstream>
+#include <string>
+#include <vector>
 
 using namespace simdjson;
 
@@ -97,6 +99,17 @@ namespace big_integer_tests {
     TEST_SUCCEED();
   }
 
+  bool unpadded_big_integer_as_document() {
+    TEST_START();
+    dom::parser parser;
+    parser.number_as_string(true);
+    const std::string expected = "-12345678901234567890123";
+    // A vector of the exact size, so that the sanitizers find a read past the end.
+    const std::vector<char> json(expected.begin(), expected.end());
+    ASSERT_RESULT(parser.parse_unpadded(json.data(), json.size()).get_bigint(), expected);
+    TEST_SUCCEED();
+  }
+
   bool serialization_preserves_digits() {
     TEST_START();
     dom::parser parser;
@@ -182,6 +195,7 @@ namespace big_integer_tests {
            negative_big_integer() &&
            positive_20_digit_overflow() &&
            big_integer_in_array() &&
+           unpadded_big_integer_as_document() &&
            serialization_preserves_digits() &&
            normal_numbers_unaffected() &&
            type_checks() &&
