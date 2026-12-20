@@ -29,6 +29,9 @@
  *   [[= simdjson::deny_unknown_fields]]        unknown keys are a deserialization error
  *   [[= simdjson::transparent]]                (de)serialize as the single member
  *
+ * A structure-level default_value applies to the members the structure declares,
+ * not to inherited members: put default_value on the base class to default its
+ * members. A transparent structure must not have base classes.
  * Enumeration annotations: rename_all on the enumeration, rename and alias on the
  * enumerators (e.g., `enum class color { red [[= simdjson::rename<"RED">]] };`).
  *
@@ -369,6 +372,7 @@ consteval requested_key_result requested_json_key(std::meta::info entity) {
 inline void flatten_requires_a_member_that_is_not_a_reference() {}
 inline void flatten_requires_a_member_of_class_type() {}
 inline void transparent_requires_exactly_one_data_member() {}
+inline void transparent_requires_no_base_classes() {}
 inline void flatten_requires_a_member_deserialized_member_by_member() {}
 #endif
 
@@ -394,17 +398,43 @@ consteval std::meta::info flattened_type(std::meta::info mem) {
   return type;
 }
 
-// Append the names that extract_into (deserializing) or extract_from accept for
-// the extractable members of `type`: the JSON keys and aliases of its members
-// and, for a flattened member, its own name followed by those of its members.
-consteval void append_extractable_names(std::meta::info type, bool deserializing, std::vector<std::string_view> &names) {
+// Append the names accepted for the extractable members declared by `type` and
+// its public bases. Public bases are visited first, in base-clause order and
+// depth first, each base type once (first occurrence wins, as for
+// deserialization); non-public bases are skipped and not marked visited, so a
+// public path to the same base type still contributes its members. A flattened
+// member starts its own hierarchy: it is a separate object.
+consteval void append_extractable_names(std::meta::info type, bool deserializing,
+                                        std::vector<std::string_view> &names,
+                                        std::vector<std::meta::info> &visited_bases) {
+  for (std::meta::info base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
+    if (!std::meta::is_public(base)) { continue; }
+    std::meta::info base_type = std::meta::dealias(std::meta::type_of(base));
+    bool already_visited = false;
+    for (std::meta::info visited : visited_bases) {
+      if (visited == base_type) { already_visited = true; break; }
+    }
+    if (already_visited) { continue; }
+    visited_bases.push_back(base_type);
+    append_extractable_names(std::meta::type_of(base), deserializing, names, visited_bases);
+  }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!is_extractable_member(mem, deserializing)) { continue; }
     for (std::string_view name : json_key_names(mem)) { names.push_back(name); }
     if (has_annotation(mem, ^^flatten_tag)) {
-      append_extractable_names(flattened_type(mem), deserializing, names);
+      std::vector<std::meta::info> flattened_bases;
+      append_extractable_names(flattened_type(mem), deserializing, names, flattened_bases);
     }
   }
+}
+
+// Append the names that extract_into (deserializing) or extract_from accept for
+// the extractable members of `type` and its public bases: the JSON keys and
+// aliases of its members and, for a flattened member, its own name followed by
+// those of its members.
+consteval void append_extractable_names(std::meta::info type, bool deserializing, std::vector<std::string_view> &names) {
+  std::vector<std::meta::info> visited_bases;
+  append_extractable_names(type, deserializing, names, visited_bases);
 }
 
 // True when each of Requested is accepted by exactly one extractable member of
@@ -427,6 +457,13 @@ consteval bool requested_json_keys_match_members(std::meta::info type, bool dese
 // The single data member of a structure annotated with transparent: the only
 // member that is not annotated with skip.
 consteval std::meta::info transparent_member(std::meta::info type) {
+  if (!std::meta::bases_of(type, std::meta::access_context::unchecked()).empty()) {
+#if defined(__cpp_exceptions)
+    throw std::meta::exception(u8"simdjson::transparent requires a structure without base classes", type);
+#else
+    transparent_requires_no_base_classes();
+#endif
+  }
   std::vector<std::meta::info> members;
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!has_annotation(mem, ^^skip_tag)) { members.push_back(mem); }

@@ -310,6 +310,13 @@ std::string json = simdjson::to_json(p);
 The `skip` annotation also affects deserialization: the field keeps its default value
 and any corresponding key in the input JSON is ignored.
 
+Inherited members are serialized as well. Public base classes are visited
+before the members of the derived class, in base-clause order and depth first.
+A base type is visited once: with a diamond its members are written once,
+through the first public path. In a non-virtual diamond the second base
+subobject is not written, and non-public bases are not serialized.
+`extract_from` accepts inherited members by their JSON keys.
+
 Other annotations, modelled after the Rust serde library, affect serialization:
 
 ```cpp

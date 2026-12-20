@@ -1636,6 +1636,11 @@ the library looks at a simple structure like `Car` and
 maps it to parsing code. We call the default constructor,
 and then assign values to the public members.
 
+Inherited members are deserialized as well. Public base classes are visited
+before the derived members, in base-clause order and depth first. A base type
+is visited once: with a diamond its members are read through the first public
+path, and in a non-virtual diamond the second base subobject keeps its default
+value. Non-public bases are not deserialized.
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
 except if the attribute is of a type like `std::optional` (`simdjson::concepts::optional_type`).
@@ -1896,11 +1901,15 @@ struct Settings {
   [[= simdjson::default_from<[] { return std::string("guest"); }>]] std::string user;
 };
 
-struct [[= simdjson::default_value]] Options { // every member is optional
+struct [[= simdjson::default_value]] Options { // every member declared here is optional
   bool verbose = false;
   int level = 1;
 };
 ```
+
+A structure-level `default_value` applies to the members the structure declares. It
+does not apply to inherited members: put `default_value` on the base class to make its
+members optional.
 
 ##### Rejecting unknown fields
 
@@ -1923,6 +1932,7 @@ struct [[= simdjson::deny_unknown_fields]] Point {
 
 A structure annotated with `transparent` has exactly one data member (not counting
 `skip` members) and is (de)serialized as that member. It is useful for strong types.
+A transparent structure cannot have base classes.
 
 ```cpp
 struct [[= simdjson::transparent]] UserId { int64_t value; };
