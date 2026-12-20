@@ -289,6 +289,76 @@ namespace document_stream_tests {
     simdjson::get_active_implementation() = active;
     return true;
   }
+  bool unclosed_string_after_scalar_same_on_every_kernel() {
+    std::cout << "Running " << __func__ << std::endl;
+    std::string quoted = "\"";
+    quoted.append(40, 'x').append("\" 3 ");
+    struct test_case {
+      std::string input;
+      size_t batch_size;
+      size_t count;
+      simdjson::error_code expected;
+    };
+    // The string is cut by the end of the batch, then by the end of the input.
+    const test_case cases[] = {
+        {"1" + quoted, 32, 0, simdjson::CAPACITY},
+        {"[1] 1" + quoted, 32, 1, simdjson::CAPACITY},
+        {"2 1\"abc", 1000000, 1, simdjson::SUCCESS},
+        {"2 \x1e\"abc", 1000000, 1, simdjson::SUCCESS}};
+    const simdjson::implementation *active = simdjson::get_active_implementation();
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      simdjson::get_active_implementation() = impl;
+      std::cout << "    " << impl->name() << std::endl;
+      for (const test_case &c : cases) {
+        const simdjson::padded_string input(c.input);
+        simdjson::dom::parser parser;
+        simdjson::dom::document_stream stream;
+        ASSERT_SUCCESS(parser.parse_many(input, c.batch_size).get(stream));
+        size_t count = 0;
+        simdjson::error_code error = simdjson::SUCCESS;
+        for (auto i = stream.begin(); i != stream.end(); ++i) {
+          simdjson::dom::element value;
+          error = (*i).get(value);
+          if (error) { break; }
+          count++;
+        }
+        ASSERT_EQUAL(count, c.count);
+        ASSERT_EQUAL(error, c.expected);
+      }
+    }
+    simdjson::get_active_implementation() = active;
+    return true;
+  }
+  bool quote_after_record_separator() {
+    std::cout << "Running " << __func__ << std::endl;
+    struct test_case {
+      std::string input;
+      simdjson::stage1_mode mode;
+      uint32_t expected;
+      bool fallback_only;
+    };
+    // In a JSON sequence, the quote starts a record even when the RS touches a
+    // scalar. The other kernels miss that record.
+    const test_case cases[] = {
+        {"1\x1e\"a\"", simdjson::stage1_mode::streaming_final, 1, false},
+        {"\x1e\x1e\"a\"", simdjson::stage1_mode::json_sequence_final, 1, false},
+        {"\x1etrue\x1e\"a\"\n", simdjson::stage1_mode::json_sequence_final, 2, true},
+        {"\x1etrue\x1e\"a\"\n\x1e" "1\"b\"\n", simdjson::stage1_mode::json_sequence_final, 3, true}};
+    for (const simdjson::implementation *impl : simdjson::get_available_implementations()) {
+      if (!impl->supported_by_runtime_system()) { continue; }
+      std::cout << "    " << impl->name() << std::endl;
+      for (const test_case &c : cases) {
+        if (c.fallback_only && impl->name() != "fallback") { continue; }
+        const simdjson::padded_string input(c.input);
+        std::unique_ptr<simdjson::internal::dom_parser_implementation> parser;
+        ASSERT_SUCCESS(impl->create_dom_parser_implementation(input.size(), 16, parser));
+        ASSERT_SUCCESS(parser->stage1(reinterpret_cast<const uint8_t *>(input.data()), input.size(), c.mode));
+        ASSERT_EQUAL(parser->n_structural_indexes, c.expected);
+      }
+    }
+    return true;
+  }
   bool white_space_before_document_cut_by_comma_delimited_batch() {
     std::cout << "Running " << __func__ << std::endl;
     std::string quoted = "\"";
@@ -2922,6 +2992,8 @@ namespace document_stream_tests {
            white_space_before_string_cut_by_batch() &&
            scalar_followed_by_string_is_one_document() &&
            stream_error_same_on_every_kernel() &&
+           unclosed_string_after_scalar_same_on_every_kernel() &&
+           quote_after_record_separator() &&
            white_space_before_document_cut_by_comma_delimited_batch() &&
            commas_only_batch_before_string_cut_by_comma_delimited_batch() &&
            test_leading_spaces() &&
