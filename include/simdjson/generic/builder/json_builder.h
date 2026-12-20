@@ -309,7 +309,7 @@ constexpr bool flattenable_type =
 // field is identified by the type member_path<step, ..., leaf>, where a step is
 // a base specifier or a data member. Splicing a base specifier yields the base
 // subobject, so get() chains through bases unchanged. Serialization traverses
-// every base, including non-public ones.
+// public bases only; non-public bases are skipped.
 template <std::meta::info First, std::meta::info... Rest>
 struct member_path {
   // The data member holding the value; its annotations drive serialization.
@@ -317,8 +317,16 @@ struct member_path {
     std::meta::info steps[] = {First, Rest...};
     return steps[sizeof...(Rest)];
   }();
+  // A bit-field cannot bind to a reference, so a bit-field leaf is returned by
+  // value. Other leaves are returned by const reference.
+  static constexpr bool leaf_is_bit_field = std::meta::is_bit_field(leaf);
+  using leaf_type = typename [: std::meta::type_of(leaf) :];
+  using get_result_t = std::conditional_t<
+      leaf_is_bit_field,
+      std::remove_cv_t<leaf_type>,
+      const std::remove_cvref_t<leaf_type> &>;
   template <typename T>
-  static simdjson_really_inline constexpr const auto &get(const T &obj) noexcept {
+  static simdjson_really_inline constexpr get_result_t get(const T &obj) noexcept {
     if constexpr (sizeof...(Rest) == 0) {
       return obj.[:First:];
     } else {
@@ -328,7 +336,7 @@ struct member_path {
   // False when a flattened member on the path or the leaf has a
   // skip_serializing_if predicate that rejects its value.
   template <typename T>
-  static simdjson_really_inline bool should_serialize(const T &obj) noexcept {
+  static simdjson_really_inline bool should_serialize(const T &obj) {
     if constexpr (std::meta::is_nonstatic_data_member(First)) {
       if (!annotation_detail::should_serialize<First>(obj.[:First:])) { return false; }
     }

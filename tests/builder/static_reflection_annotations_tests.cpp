@@ -225,6 +225,18 @@ struct throwing_adapter {
 struct WithThrowingAdapter {
   [[= simdjson::with<throwing_adapter>]] int value = 0;
 };
+
+bool explode_if_one(int v) {
+  if (v == 1) { throw std::runtime_error("predicate failure"); }
+  return false;
+}
+
+// The with<yes_no> member puts the type on the checked string_builder path:
+// an exception from the skip_serializing_if predicate must reach the caller.
+struct WithThrowingPredicate {
+  [[= simdjson::with<yes_no>]] bool enabled = false;
+  [[= simdjson::skip_serializing_if<explode_if_one>]] int value = 1;
+};
 #endif // SIMDJSON_EXCEPTIONS
 
 #endif // SIMDJSON_STATIC_REFLECTION
@@ -903,6 +915,25 @@ bool throwing_adapter_test() {
   TEST_SUCCEED();
 }
 
+bool throwing_skip_serializing_if_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS
+  static_assert(!simdjson::builder::bound_detail::is_bounded_v<WithThrowingPredicate>,
+                "the checked string_builder path must be used");
+  WithThrowingPredicate t;
+  bool caught = false;
+  try {
+    std::string out;
+    simdjson::error_code error = simdjson::to_json(t).get(out);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+#endif
+  TEST_SUCCEED();
+}
+
 bool run_all() {
   return rename_serialize_test()
       && rename_deserialize_test()
@@ -935,7 +966,8 @@ bool run_all() {
       && escaped_keys_test()
       && deny_unknown_fields_roundtrip_test()
       && transparent_adapter_test()
-      && throwing_adapter_test();
+      && throwing_adapter_test()
+      && throwing_skip_serializing_if_test();
 }
 
 } // namespace annotation_tests
