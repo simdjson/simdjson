@@ -1,4 +1,4 @@
-/* auto-generated on 2026-12-05 13:44:21 -0500. version 5.4.1 Do not edit! */
+/* auto-generated on 2026-12-19 18:48:58 -0500. version 5.5.0 Do not edit! */
 /* including simdjson.cpp:  */
 /* begin file simdjson.cpp */
 #define SIMDJSON_SRC_SIMDJSON_CPP
@@ -696,6 +696,9 @@ float from_chars_float(const char *first) noexcept;
   #define simdjson_deprecated __declspec(deprecated)
 
   #define simdjson_really_inline __forceinline
+  // simdjson_really_inline cannot be put on a lambda: this variant goes after the lambda's
+  // parameter list. It is empty for Visual Studio.
+  #define simdjson_lambda_really_inline
   #define simdjson_never_inline inline __declspec(noinline)
   #define simdjson_really_flatten [[msvc::flatten]]
 
@@ -737,6 +740,7 @@ float from_chars_float(const char *first) noexcept;
   #define simdjson_deprecated __attribute__((deprecated))
 
   #define simdjson_really_inline inline __attribute__((always_inline))
+  #define simdjson_lambda_really_inline __attribute__((always_inline))
   #define simdjson_never_inline inline __attribute__((noinline))
   #define simdjson_really_flatten [[gnu::flatten]]
 
@@ -2800,6 +2804,7 @@ enum error_code {
   TRAILING_CONTENT,           ///< Unexpected trailing content in the JSON input
   OUT_OF_CAPACITY,            ///< The capacity was exceeded, we cannot allocate enough memory.
   UNKNOWN_FIELD,              ///< JSON field does not map to any member of the target (see simdjson::deny_unknown_fields)
+  UNCLOSED_COMMENT,           ///< A block comment is not closed (see simdjson::strip_comments)
   NUM_ERROR_CODES             ///< Placeholder for end of error code list.
 };
 
@@ -10335,7 +10340,8 @@ namespace internal {
     { OUT_OF_BOUNDS, "OUT_OF_BOUNDS: Attempt to access location outside of document."},
     { TRAILING_CONTENT, "TRAILING_CONTENT: Unexpected trailing content in the JSON input."},
     { OUT_OF_CAPACITY, "OUT_OF_CAPACITY: The capacity was exceeded, we cannot allocate enough memory."},
-    { UNKNOWN_FIELD, "UNKNOWN_FIELD: The JSON object has a field that does not map to any member of the target type (deny_unknown_fields)."}
+    { UNKNOWN_FIELD, "UNKNOWN_FIELD: The JSON object has a field that does not map to any member of the target type (deny_unknown_fields)."},
+    { UNCLOSED_COMMENT, "UNCLOSED_COMMENT: A block comment is not closed."}
   }; // error_messages[]
 
 } // namespace internal
@@ -12429,6 +12435,36 @@ private:
   const buffer_allocator *allocator_{nullptr};
 };
 
+/**
+ * The capacity of a buffer that a move takes away: a move leaves it at zero
+ * in the source, so that a moved-from object reallocates before it writes.
+ */
+class size_reset_on_move {
+public:
+  size_reset_on_move() noexcept = default;
+  size_reset_on_move(size_t value) noexcept : value_{value} {}
+  size_reset_on_move(const size_reset_on_move &) = delete;
+  size_reset_on_move &operator=(const size_reset_on_move &) = delete;
+  size_reset_on_move(size_reset_on_move &&other) noexcept : value_{other.value_} {
+    other.value_ = 0;
+  }
+  size_reset_on_move &operator=(size_reset_on_move &&other) noexcept {
+    if (this != &other) {
+      value_ = other.value_;
+      other.value_ = 0;
+    }
+    return *this;
+  }
+  size_reset_on_move &operator=(size_t value) noexcept {
+    value_ = value;
+    return *this;
+  }
+  simdjson_inline operator size_t() const noexcept { return value_; }
+
+private:
+  size_t value_{0};
+};
+
 } // namespace internal
 } // namespace simdjson
 
@@ -12927,6 +12963,20 @@ public:
    */
   simdjson_warn_unused virtual bool validate_utf8(const char *buf, size_t len) const noexcept = 0;
 
+  /**
+   * @private For internal implementation use
+   *
+   * Copy a JSON text, with its comments and trailing commas overwritten with spaces.
+   *
+   * Overridden by each implementation.
+   *
+   * @param src the JSON text.
+   * @param dst the output, of len bytes: src itself, or a buffer that does not overlap it.
+   * @param len the length of the JSON text in bytes.
+   * @return UNCLOSED_COMMENT or UNCLOSED_STRING if the text ends inside a block comment or a string, SUCCESS otherwise.
+   */
+  simdjson_warn_unused virtual error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept = 0;
+
 protected:
   /** @private Construct an implementation with the given name and description. For subclasses. */
   simdjson_inline implementation(
@@ -13389,7 +13439,7 @@ public:
 
 
 private:
-  size_t allocated_capacity{0};
+  internal::size_reset_on_move allocated_capacity{};
   friend class parser;
 }; // class document
 
@@ -13821,6 +13871,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace arm64
@@ -13869,6 +13920,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace fallback
@@ -13920,6 +13972,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace haswell
@@ -13970,6 +14023,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace icelake
@@ -14024,6 +14078,7 @@ public:
                                          size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf,
                                           size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace ppc64
@@ -14070,6 +14125,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace westmere
@@ -14115,6 +14171,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace lasx
@@ -14160,6 +14217,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace lsx
@@ -14208,6 +14266,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace rvv_vls
@@ -14297,6 +14356,9 @@ public:
   simdjson_warn_unused bool validate_utf8(const char * buf, size_t len) const noexcept final override {
     return set_best()->validate_utf8(buf, len);
   }
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final {
+    return set_best()->strip_comments(src, dst, len);
+  }
   simdjson_inline detect_best_supported_implementation_on_first_use() noexcept : implementation("best_supported_detector", "Detects the best supported implementation and sets it", 0) {}
 private:
   const implementation *set_best() const noexcept;
@@ -14348,6 +14410,9 @@ public:
     return UNSUPPORTED_ARCHITECTURE;
   }
   simdjson_warn_unused error_code minify(const uint8_t *, size_t, uint8_t *, size_t &) const noexcept final override {
+    return UNSUPPORTED_ARCHITECTURE;
+  }
+  simdjson_warn_unused error_code strip_comments(const uint8_t *, uint8_t *, size_t) const noexcept final override {
     return UNSUPPORTED_ARCHITECTURE;
   }
   simdjson_warn_unused bool validate_utf8(const char *, size_t) const noexcept final override {
@@ -14429,6 +14494,12 @@ SIMDJSON_DLLIMPORTEXPORT internal::atomic_ptr<const implementation>& get_active_
 
 simdjson_warn_unused error_code minify(const char *buf, size_t len, char *dst, size_t &dst_len) noexcept {
   return get_active_implementation()->minify(reinterpret_cast<const uint8_t *>(buf), len, reinterpret_cast<uint8_t *>(dst), dst_len);
+}
+simdjson_warn_unused error_code strip_comments(char *buf, size_t len) noexcept {
+  return get_active_implementation()->strip_comments(reinterpret_cast<const uint8_t *>(buf), reinterpret_cast<uint8_t *>(buf), len);
+}
+simdjson_warn_unused error_code strip_comments(const char *src, char *dst, size_t len) noexcept {
+  return get_active_implementation()->strip_comments(reinterpret_cast<const uint8_t *>(src), reinterpret_cast<uint8_t *>(dst), len);
 }
 simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) noexcept {
   return get_active_implementation()->validate_utf8(buf, len);
@@ -15337,6 +15408,7 @@ simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uin
 /* end file simdjson/arm64/stringparsing_defs.h */
 
 #define SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT 1
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1
 /* end file simdjson/arm64/begin.h */
 /* including simdjson/generic/amalgamated.h for arm64: #include "simdjson/generic/amalgamated.h" */
 /* begin file simdjson/generic/amalgamated.h for arm64 */
@@ -16677,11 +16749,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -16712,12 +16783,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -17801,6 +17872,7 @@ simdjson_inline implementation_simdjson_result_base<T>::implementation_simdjson_
 /* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
 
 #undef SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT
+#undef SIMDJSON_UTF8_SKIP_ASCII_RUNS
 /* undefining SIMDJSON_IMPLEMENTATION from "arm64" */
 #undef SIMDJSON_IMPLEMENTATION
 /* end file simdjson/arm64/end.h */
@@ -17834,6 +17906,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace arm64
@@ -18720,6 +18793,7 @@ simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uin
 /* end file simdjson/arm64/stringparsing_defs.h */
 
 #define SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT 1
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1
 /* end file simdjson/arm64/begin.h */
 /* including generic/amalgamated.h for arm64: #include <generic/amalgamated.h> */
 /* begin file generic/amalgamated.h for arm64 */
@@ -18766,6 +18840,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace arm64
@@ -18791,7 +18868,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -19164,28 +19240,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -19198,15 +19274,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -19218,25 +19294,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -19395,6 +19472,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -19435,18 +19513,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -19455,6 +19541,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -19483,7 +19570,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -19492,23 +19579,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -19523,8 +19609,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -19532,28 +19618,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -19578,9 +19646,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -19603,8 +19671,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -19612,14 +19682,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -20048,9 +20118,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -20180,6 +20252,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for arm64 */
+/* including generic/stage1/json_comment_scanner.h for arm64: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for arm64 */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace arm64 {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace arm64
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for arm64 */
+/* including generic/stage1/json_comment_stripper.h for arm64: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for arm64 */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace arm64 {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace arm64
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for arm64 */
 /* including generic/stage1/utf8_validator.h for arm64: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for arm64 */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -20203,11 +20780,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -22338,6 +22942,11 @@ simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
     return bits.max_val() < 0x80u;
 }
 
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b) {
+    simd8<uint8_t> bits = a.reduce_or() | b.reduce_or();
+    return bits.max_val() < 0x80u;
+}
+
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
     simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
     simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
@@ -22360,6 +22969,10 @@ namespace arm64 {
 
 simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept {
   return arm64::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
+}
+
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return arm64::stage1::json_comment_stripper::strip(src, dst, len);
 }
 
 simdjson_flatten simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
@@ -22409,6 +23022,7 @@ simdjson_warn_unused error_code dom_parser_implementation::parse(const uint8_t *
 /* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
 
 #undef SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT
+#undef SIMDJSON_UTF8_SKIP_ASCII_RUNS
 /* undefining SIMDJSON_IMPLEMENTATION from "arm64" */
 #undef SIMDJSON_IMPLEMENTATION
 /* end file simdjson/arm64/end.h */
@@ -24482,11 +25096,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -24517,12 +25130,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -25647,6 +26260,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace haswell
@@ -26412,6 +27026,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace haswell
@@ -26437,7 +27054,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -26810,28 +27426,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -26844,15 +27460,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -26864,25 +27480,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -27041,6 +27658,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -27081,18 +27699,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -27101,6 +27727,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -27129,7 +27756,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -27138,23 +27765,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -27169,8 +27795,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -27178,28 +27804,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -27224,9 +27832,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -27249,8 +27857,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -27258,14 +27868,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -27694,9 +28304,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -27826,6 +28438,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for haswell */
+/* including generic/stage1/json_comment_scanner.h for haswell: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for haswell */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace haswell {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace haswell
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for haswell */
+/* including generic/stage1/json_comment_stripper.h for haswell: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for haswell */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace haswell {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace haswell
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for haswell */
 /* including generic/stage1/utf8_validator.h for haswell: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for haswell */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -27849,11 +28966,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -29988,6 +31132,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return haswell::stage1::json_minifier::minify<128>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return haswell::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -30064,6 +31212,7 @@ SIMDJSON_UNTARGET_REGION
 /* begin file simdjson/icelake/begin.h */
 /* defining SIMDJSON_IMPLEMENTATION to "icelake" */
 #define SIMDJSON_IMPLEMENTATION icelake
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1
 /* including simdjson/icelake/base.h: #include "simdjson/icelake/base.h" */
 /* begin file simdjson/icelake/base.h */
 #ifndef SIMDJSON_ICELAKE_BASE_H
@@ -32088,11 +33237,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -32123,12 +33271,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -33215,6 +34363,7 @@ simdjson_inline implementation_simdjson_result_base<T>::implementation_simdjson_
 SIMDJSON_UNTARGET_REGION
 #endif
 
+#undef SIMDJSON_UTF8_SKIP_ASCII_RUNS
 /* undefining SIMDJSON_IMPLEMENTATION from "icelake" */
 #undef SIMDJSON_IMPLEMENTATION
 /* end file simdjson/icelake/end.h */
@@ -33253,6 +34402,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace icelake
@@ -33263,11 +34413,13 @@ public:
 
 // defining SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER allows us to provide our own bit_indexer::write
 #define SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
+#define SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 
 /* including simdjson/icelake/begin.h: #include <simdjson/icelake/begin.h> */
 /* begin file simdjson/icelake/begin.h */
 /* defining SIMDJSON_IMPLEMENTATION to "icelake" */
 #define SIMDJSON_IMPLEMENTATION icelake
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1
 /* including simdjson/icelake/base.h: #include "simdjson/icelake/base.h" */
 /* begin file simdjson/icelake/base.h */
 #ifndef SIMDJSON_ICELAKE_BASE_H
@@ -33998,6 +35150,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace icelake
@@ -34023,7 +35178,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -34036,6 +35190,90 @@ struct json_character_block {
 #endif // SIMDJSON_SRC_GENERIC_JSON_CHARACTER_BLOCK_H
 /* end file generic/json_character_block.h for icelake */
 /* end file generic/amalgamated.h for icelake */
+
+/*
+ * Adapted from ffutf by Peter Fors (MIT licensed):
+ * https://github.com/vtlmks/ffutf
+ */
+namespace simdjson {
+namespace icelake {
+namespace {
+namespace utf8_validation {
+
+alignas(64) static constexpr uint8_t second_bounds[64] = {
+    0xc0, 0xc0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xa0,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x20, 0x80, 0x80, 0x90, 0x80, 0x80, 0x80, 0x10, 0xc0, 0xc0,
+    0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0};
+
+alignas(64) static constexpr uint8_t incomplete_bounds[64] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x70, 0x60, 0x40};
+
+struct utf8_checker {
+  __m512i error;
+  __m512i prev_input_block;
+  __m512i prev_incomplete;
+
+  simdjson_inline utf8_checker()
+      : error(_mm512_setzero_si512()),
+        prev_input_block(_mm512_setzero_si512()),
+        prev_incomplete(_mm512_setzero_si512()) {}
+
+  simdjson_inline void check_ascii_input() {
+    this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+  }
+
+  simdjson_inline void check_next_input(const simd::simd8x64<uint8_t>& input) {
+    if (simdjson_likely(_mm512_movepi8_mask(input.chunks[0]) == 0)) {
+      this->check_ascii_input();
+      return;
+    }
+    this->check_non_ascii_input(input);
+  }
+
+  simdjson_inline void check_non_ascii_input(const simd::simd8x64<uint8_t>& input) {
+    const __m512i bytes = input.chunks[0];
+    const simd::simd8<uint8_t> in(bytes);
+    const __m512i prev1 = in.prev<1>(this->prev_input_block);
+    const __m512i prev2 = in.prev<2>(this->prev_input_block);
+    const __m512i prev3 = in.prev<3>(this->prev_input_block);
+    const __m512i lead = _mm512_subs_epu8(prev1, _mm512_set1_epi8(0x40));
+    const __m512i expected = _mm512_ternarylogic_epi32(
+        lead, _mm512_subs_epu8(prev2, _mm512_set1_epi8(0x60)),
+        _mm512_subs_epu8(prev3, _mm512_set1_epi8(0x70)), 0xfe);
+    const __m512i mismatch = _mm512_ternarylogic_epi32(
+        bytes, _mm512_add_epi8(bytes, _mm512_set1_epi8(0x40)), expected, 0x6a);
+    const __m512i delta = _mm512_sub_epi8(
+        bytes, _mm512_permutexvar_epi8(
+                   prev1, _mm512_load_si512(reinterpret_cast<const __m512i *>(second_bounds))));
+    this->error = _mm512_or_si512(
+        this->error, _mm512_ternarylogic_epi32(delta, lead, mismatch, 0xea));
+    this->prev_incomplete = _mm512_subs_epu8(
+        bytes, _mm512_load_si512(reinterpret_cast<const __m512i *>(incomplete_bounds)));
+    this->prev_input_block = bytes;
+  }
+
+  simdjson_inline void check_eof() {
+    this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+  }
+
+  simdjson_warn_unused simdjson_inline error_code errors() {
+    return _mm512_movepi8_mask(this->error) != 0 ? error_code::UTF8_ERROR : error_code::SUCCESS;
+  }
+};
+
+} // namespace utf8_validation
+} // unnamed namespace
+} // namespace icelake
+} // namespace simdjson
+
 /* including generic/stage1/amalgamated.h for icelake: #include <generic/stage1/amalgamated.h> */
 /* begin file generic/stage1/amalgamated.h for icelake */
 // Stuff other things depend on
@@ -34396,28 +35634,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -34430,15 +35668,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -34450,25 +35688,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -34627,6 +35866,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -34667,18 +35907,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -34687,6 +35935,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -34715,7 +35964,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -34724,23 +35973,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -34755,8 +36003,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -34764,28 +36012,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -34810,9 +36040,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -34835,8 +36065,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -34844,14 +36076,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -35280,9 +36512,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -35412,6 +36646,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for icelake */
+/* including generic/stage1/json_comment_scanner.h for icelake: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for icelake */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace icelake {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace icelake
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for icelake */
+/* including generic/stage1/json_comment_stripper.h for icelake: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for icelake */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace icelake {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace icelake
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for icelake */
 /* including generic/stage1/utf8_validator.h for icelake: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for icelake */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -35435,11 +37174,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -37467,6 +39233,7 @@ simdjson_inline void tape_builder_impl<UNPADDED>::on_end_string(uint8_t *dst) no
 /* end file generic/stage2/amalgamated.h for icelake */
 
 #undef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
+#undef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 
 //
 // Stage 1
@@ -37549,6 +39316,10 @@ simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
   return input.reduce_or().is_ascii();
 }
 
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b) {
+  return (a.reduce_or() | b.reduce_or()).is_ascii();
+}
+
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
   simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
   simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
@@ -37618,6 +39389,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return icelake::stage1::json_minifier::minify<128>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return icelake::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -37668,6 +39443,7 @@ simdjson_warn_unused error_code dom_parser_implementation::parse(const uint8_t *
 SIMDJSON_UNTARGET_REGION
 #endif
 
+#undef SIMDJSON_UTF8_SKIP_ASCII_RUNS
 /* undefining SIMDJSON_IMPLEMENTATION from "icelake" */
 #undef SIMDJSON_IMPLEMENTATION
 /* end file simdjson/icelake/end.h */
@@ -39839,11 +41615,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -39874,12 +41649,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -41005,6 +42780,7 @@ public:
                                          size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf,
                                           size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace ppc64
@@ -41868,6 +43644,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace ppc64
@@ -41893,7 +43672,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -42266,28 +44044,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -42300,15 +44078,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -42320,25 +44098,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -42497,6 +44276,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -42537,18 +44317,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -42557,6 +44345,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -42585,7 +44374,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -42594,23 +44383,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -42625,8 +44413,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -42634,28 +44422,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -42680,9 +44450,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -42705,8 +44475,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -42714,14 +44486,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -43150,9 +44922,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -43282,6 +45056,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for ppc64 */
+/* including generic/stage1/json_comment_scanner.h for ppc64: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for ppc64 */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace ppc64 {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace ppc64
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for ppc64 */
+/* including generic/stage1/json_comment_stripper.h for ppc64: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for ppc64 */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace ppc64 {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace ppc64
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for ppc64 */
 /* including generic/stage1/utf8_validator.h for ppc64: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for ppc64 */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -43305,11 +45584,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -45415,6 +47721,10 @@ namespace ppc64 {
 
 simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept {
   return ppc64::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
+}
+
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return ppc64::stage1::json_comment_stripper::strip(src, dst, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
@@ -47975,11 +50285,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -48010,12 +50319,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -49136,6 +51445,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace westmere
@@ -50339,6 +52649,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace westmere
@@ -50364,7 +52677,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -50737,28 +53049,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -50771,15 +53083,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -50791,25 +53103,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -50968,6 +53281,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -51008,18 +53322,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -51028,6 +53350,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -51056,7 +53379,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -51065,23 +53388,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -51096,8 +53418,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -51105,28 +53427,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -51151,9 +53455,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -51176,8 +53480,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -51185,14 +53491,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -51621,9 +53927,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -51753,6 +54061,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for westmere */
+/* including generic/stage1/json_comment_scanner.h for westmere: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for westmere */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace westmere {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace westmere
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for westmere */
+/* including generic/stage1/json_comment_stripper.h for westmere: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for westmere */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace westmere {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace westmere
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for westmere */
 /* including generic/stage1/utf8_validator.h for westmere: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for westmere */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -51776,11 +54589,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -53920,6 +56760,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return westmere::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return westmere::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -54352,9 +57196,9 @@ namespace simd {
       __lasx_xvst(answer, reinterpret_cast<uint8_t*>(output), 0);
       uint64_t value3 = __lasx_xvpickve2gr_du(answer, 2);
       uint64_t value4 = __lasx_xvpickve2gr_du(answer, 3);
-      uint64_t *pos = reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2);
-      pos[0] = value3;
-      pos[1] = value4;
+      uint8_t *pos = reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2;
+      std::memcpy(pos, &value3, sizeof(value3));
+      std::memcpy(pos + 8, &value4, sizeof(value4));
     }
 
     template<typename L>
@@ -55969,11 +58813,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -56004,12 +58847,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -57133,6 +59976,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace lasx
@@ -57502,9 +60346,9 @@ namespace simd {
       __lasx_xvst(answer, reinterpret_cast<uint8_t*>(output), 0);
       uint64_t value3 = __lasx_xvpickve2gr_du(answer, 2);
       uint64_t value4 = __lasx_xvpickve2gr_du(answer, 3);
-      uint64_t *pos = reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2);
-      pos[0] = value3;
-      pos[1] = value4;
+      uint8_t *pos = reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2;
+      std::memcpy(pos, &value3, sizeof(value3));
+      std::memcpy(pos + 8, &value4, sizeof(value4));
     }
 
     template<typename L>
@@ -57825,6 +60669,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace lasx
@@ -57850,7 +60697,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -58223,28 +61069,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -58257,15 +61103,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -58277,25 +61123,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -58454,6 +61301,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -58494,18 +61342,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -58514,6 +61370,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -58542,7 +61399,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -58551,23 +61408,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -58582,8 +61438,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -58591,28 +61447,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -58637,9 +61475,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -58662,8 +61500,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -58671,14 +61511,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -59107,9 +61947,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -59239,6 +62081,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for lasx */
+/* including generic/stage1/json_comment_scanner.h for lasx: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for lasx */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace lasx {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace lasx
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for lasx */
+/* including generic/stage1/json_comment_stripper.h for lasx: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for lasx */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace lasx {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace lasx
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for lasx */
 /* including generic/stage1/utf8_validator.h for lasx: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for lasx */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -59262,11 +62609,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -61372,6 +64746,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return lasx::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return lasx::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -63392,11 +66770,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -63427,12 +66804,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -64549,6 +67926,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace lsx
@@ -65207,6 +68585,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace lsx
@@ -65232,7 +68613,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -65605,28 +68985,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -65639,15 +69019,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -65659,25 +69039,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -65836,6 +69217,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -65876,18 +69258,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -65896,6 +69286,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -65924,7 +69315,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -65933,23 +69324,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -65964,8 +69354,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -65973,28 +69363,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -66019,9 +69391,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -66044,8 +69416,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -66053,14 +69427,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -66489,9 +69863,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -66621,6 +69997,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for lsx */
+/* including generic/stage1/json_comment_scanner.h for lsx: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for lsx */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace lsx {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace lsx
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for lsx */
+/* including generic/stage1/json_comment_stripper.h for lsx: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for lsx */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace lsx {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace lsx
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for lsx */
 /* including generic/stage1/utf8_validator.h for lsx: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for lsx */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -66644,11 +70525,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -68758,6 +72666,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return lsx::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return lsx::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -69466,7 +73378,13 @@ simdjson_inline internal::value128 full_multiplication(uint64_t value1, uint64_t
 } // namespace rvv_vls
 } // namespace simdjson
 
+#ifndef SIMDJSON_SWAR_NUMBER_PARSING
+#if SIMDJSON_IS_BIG_ENDIAN
+#define SIMDJSON_SWAR_NUMBER_PARSING 0
+#else
 #define SIMDJSON_SWAR_NUMBER_PARSING 1
+#endif
+#endif
 
 #endif // SIMDJSON_RVV_VLS_NUMBERPARSING_DEFS_H
 /* end file simdjson/rvv-vls/numberparsing_defs.h */
@@ -70812,11 +74730,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -70847,12 +74764,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -71971,6 +75888,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace rvv_vls
@@ -72617,7 +76535,13 @@ simdjson_inline internal::value128 full_multiplication(uint64_t value1, uint64_t
 } // namespace rvv_vls
 } // namespace simdjson
 
+#ifndef SIMDJSON_SWAR_NUMBER_PARSING
+#if SIMDJSON_IS_BIG_ENDIAN
+#define SIMDJSON_SWAR_NUMBER_PARSING 0
+#else
 #define SIMDJSON_SWAR_NUMBER_PARSING 1
+#endif
+#endif
 
 #endif // SIMDJSON_RVV_VLS_NUMBERPARSING_DEFS_H
 /* end file simdjson/rvv-vls/numberparsing_defs.h */
@@ -73061,6 +76985,9 @@ namespace {
 
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3);
 simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b);
+#endif
 
 } // unnamed namespace
 } // namespace rvv_vls
@@ -73086,7 +77013,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;
@@ -73459,28 +77385,28 @@ namespace stage1 {
 
 struct json_string_block {
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t in_string) :
-  _escaped(escaped), _quote(quote), _in_string(in_string) {}
+  simdjson_really_inline json_string_block(uint64_t escaped, uint64_t quote, uint64_t outside_string) :
+  _escaped(escaped), _quote(quote), _outside_string(outside_string) {}
 
   // Escaped characters (characters following an escape() character)
   simdjson_really_inline uint64_t escaped() const { return _escaped; }
   // Real (non-backslashed) quotes
   simdjson_really_inline uint64_t quote() const { return _quote; }
   // Only characters inside the string (not including the quotes)
-  simdjson_really_inline uint64_t string_content() const { return _in_string & ~_quote; }
+  simdjson_really_inline uint64_t string_content() const { return ~(_outside_string | _quote); }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & _in_string; }
+  simdjson_really_inline uint64_t non_quote_inside_string(uint64_t mask) const { return mask & ~_outside_string; }
   // Return a mask of whether the given characters are inside a string (only works on non-quotes)
-  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & ~_in_string; }
-  // Tail of string (everything except the start quote)
-  simdjson_really_inline uint64_t string_tail() const { return _in_string ^ _quote; }
+  simdjson_really_inline uint64_t non_quote_outside_string(uint64_t mask) const { return mask & _outside_string; }
+  // The characters that are neither inside a string nor its end quote
+  simdjson_really_inline uint64_t not_string_tail() const { return _outside_string ^ _quote; }
 
   // escaped characters (backslashed--does not include the hex characters after \u)
   uint64_t _escaped;
   // real quotes (non-escaped ones)
   uint64_t _quote;
-  // string characters (includes start quote but not end quote)
-  uint64_t _in_string;
+  // all characters outside a string plus the end quotes
+  uint64_t _outside_string;
 };
 
 // Scans blocks for string characters, storing the state necessary to do so
@@ -73493,15 +77419,15 @@ public:
 private:
   // Scans for escape characters
   json_escape_scanner escape_scanner{};
-  // Whether the last iteration was still inside a string (all 1's = true, all 0's = false).
-  uint64_t prev_in_string = 0ULL;
+  // Whether the last iteration ended outside a string (all 1's = true, all 0's = false).
+  uint64_t prev_outside_string = ~0ULL;
 };
 
 //
 // Return a mask of all string characters plus end quotes.
 //
 // prev_escaped is overflow saying whether the next character is escaped.
-// prev_in_string is overflow saying whether we're still in a string.
+// prev_outside_string is overflow saying whether we are currently outside a string.
 //
 // Backslash sequences outside of quotes will be detected in stage 2.
 //
@@ -73513,25 +77439,26 @@ simdjson_really_inline json_string_block json_string_scanner::next(const simd::s
   //
   // prefix_xor flips on bits inside the string (and flips off the end quote).
   //
-  // Then we xor with prev_in_string: if we were in a string already, its effect is flipped
-  // (characters inside strings are outside, and characters outside strings are inside).
+  // Then we xor with prev_outside_string (all ones when the previous block ended outside a string):
+  // the result marks the characters outside strings plus the end quotes. Keeping this complement
+  // spares the later masks a NOT.
   //
-  const uint64_t in_string = prefix_xor(quote) ^ prev_in_string;
+  const uint64_t outside_string = prefix_xor(quote) ^ prev_outside_string;
 
   //
-  // Check if we're still in a string at the end of the box so the next block will know
+  // Check whether we are outside a string at the end of the block so the next block will know
   //
-  prev_in_string = uint64_t(static_cast<int64_t>(in_string) >> 63);
+  prev_outside_string = uint64_t(static_cast<int64_t>(outside_string) >> 63);
 
   // Use ^ to turn the beginning quote off, and the end quote on.
 
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
-  return json_string_block(escaped, quote, in_string);
+  return json_string_block(escaped, quote, outside_string);
 }
 
 simdjson_really_inline error_code json_string_scanner::finish() {
-  if (prev_in_string) {
+  if (~prev_outside_string) {
     return UNCLOSED_STRING;
   }
   return SUCCESS;
@@ -73690,6 +77617,7 @@ using namespace simd;
     return input.gt_bits(max_value);
   }
 
+#ifndef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
   struct utf8_checker {
     // If this is nonzero, there has been a UTF-8 error.
     simd8<uint8_t> error;
@@ -73730,18 +77658,26 @@ using namespace simd;
       this->check_utf8_bytes(input.get<CHUNK>(), input.get<CHUNK - 1>());
     }
 
+    simdjson_inline void check_ascii_input() {
+      this->error |= this->prev_incomplete;
+    }
+
+    simdjson_inline void check_non_ascii_input(const simd8x64<uint8_t>& input) {
+      // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
+      static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
+              ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
+              || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
+              "We support one, two or four chunks per 64-byte block.");
+      this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
+      this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
+      this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+    }
+
     simdjson_inline void check_next_input(const simd8x64<uint8_t>& input) {
       if(simdjson_likely(is_ascii(input))) {
-        this->error |= this->prev_incomplete;
+        this->check_ascii_input();
       } else {
-        // you might think that a for-loop would work, but under Visual Studio, it is not good enough.
-        static_assert((simd8x64<uint8_t>::NUM_CHUNKS == 1)
-                ||(simd8x64<uint8_t>::NUM_CHUNKS == 2)
-                || (simd8x64<uint8_t>::NUM_CHUNKS == 4),
-                "We support one, two or four chunks per 64-byte block.");
-        this->check_utf8_chunks(input, chunk_index<simd8x64<uint8_t>::NUM_CHUNKS - 1>());
-        this->prev_incomplete = is_incomplete(input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>());
-        this->prev_input_block = input.get<simd8x64<uint8_t>::NUM_CHUNKS-1>();
+        this->check_non_ascii_input(input);
       }
     }
     // do not forget to call check_eof!
@@ -73750,6 +77686,7 @@ using namespace simd;
     }
 
   }; // struct utf8_checker
+#endif // SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 } // namespace utf8_validation
 
 } // unnamed namespace
@@ -73778,7 +77715,7 @@ namespace stage1 {
  * A block of scanned json, with information on operators and scalars.
  *
  * We seek to identify pseudo-structural characters. Anything that is inside
- * a string must be omitted (hence  & ~_string.string_tail()).
+ * a string must be omitted (hence  & _string.not_string_tail()).
  * Otherwise, pseudo-structural characters come in two forms.
  * 1. We have the structural characters ([,],{,},:, comma). The
  *    term 'structural character' is from the JSON RFC.
@@ -73787,23 +77724,22 @@ namespace stage1 {
  *
  * To identify the scalar pseudo-structural characters, we must look at what comes
  * before them: it must be a space, a quote or a structural characters.
- * Starting with simdjson v0.3, we identify them by
- * negation: we identify everything that is followed by a non-quote scalar,
- * and we negate that. Whatever remains must be a 'scalar pseudo-structural character'.
+ * We mark everything that follows an operator, white space or a quote, and
+ * remove the white space: what remains are the operators and the scalar starts.
  */
 struct json_block {
 public:
   // We spell out the constructors in the hope of resolving inlining issues with Visual Studio 2017
-  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(std::move(string)), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
-  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_potential_nonquote_scalar) :
-  _string(string), _characters(characters), _follows_potential_nonquote_scalar(follows_potential_nonquote_scalar) {}
+  simdjson_inline json_block(json_string_block&& string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(std::move(string)), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
+  simdjson_inline json_block(json_string_block string, json_character_block characters, uint64_t follows_scalar_end) :
+  _string(string), _characters(characters), _follows_scalar_end(follows_scalar_end) {}
 
   /**
    * The start of structurals.
    * In simdjson prior to v0.3, these were called the pseudo-structural characters.
    **/
-  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & ~_string.string_tail(); }
+  simdjson_inline uint64_t structural_start() const noexcept { return potential_structural_start() & _string.not_string_tail(); }
   /** All JSON whitespace (i.e. not in a string) */
   simdjson_inline uint64_t whitespace() const noexcept { return non_quote_outside_string(_characters.whitespace()); }
 
@@ -73818,8 +77754,8 @@ public:
   json_string_block _string;
   // whitespace, structural characters ('operators'), scalars
   json_character_block _characters;
-  // whether the previous character was a scalar
-  uint64_t _follows_potential_nonquote_scalar;
+  // whether the previous character is an operator, white space or a quote (or the start of the document)
+  uint64_t _follows_scalar_end;
 private:
   // Potential structurals (i.e. disregarding strings)
 
@@ -73827,28 +77763,10 @@ private:
    * structural elements ([,],{,},:, comma) plus scalar starts like 123, true and "abc".
    * They may reside inside a string.
    **/
-  simdjson_inline uint64_t potential_structural_start() const noexcept { return _characters.op() | potential_scalar_start(); }
-  /**
-   * The start of non-operator runs, like 123, true and "abc".
-   * It main reside inside a string.
-   **/
-  simdjson_inline uint64_t potential_scalar_start() const noexcept {
-    // The term "scalar" refers to anything except structural characters and white space
-    // (so letters, numbers, quotes).
-    // Whenever it is preceded by something that is not a structural element ({,},[,],:, ") nor a white-space
-    // then we know that it is irrelevant structurally.
-    return _characters.scalar() & ~follows_potential_scalar();
-  }
-  /**
-   * Whether the given character is immediately after a non-operator like 123, true.
-   * The characters following a quote are not included.
-   */
-  simdjson_inline uint64_t follows_potential_scalar() const noexcept {
-    // _follows_potential_nonquote_scalar: is defined as marking any character that follows a character
-    // that is not a structural element ({,},[,],:, comma) nor a quote (") and that is not a
-    // white space.
-    // It is understood that within quoted region, anything at all could be marked (irrelevant).
-    return _follows_potential_nonquote_scalar;
+  simdjson_inline uint64_t potential_structural_start() const noexcept {
+    // A scalar (anything but operators and white space, so letters, numbers, quotes) starts after an
+    // operator, white space or a quote. The operators are kept anyway, so only white space is removed.
+    return _characters.op() | (_follows_scalar_end & ~_characters.whitespace());
   }
 };
 
@@ -73873,9 +77791,9 @@ public:
   simdjson_warn_unused simdjson_inline error_code finish();
 
 private:
-  // Whether the last character of the previous iteration is part of a scalar token
-  // (anything except whitespace or a structural character/'operator').
-  uint64_t prev_scalar = 0ULL;
+  // Whether the last character of the previous iteration ends a scalar token (an operator, white
+  // space or a quote): the start of the document counts as one.
+  uint64_t prev_scalar_end = 1ULL;
   json_string_scanner string_scanner{};
 };
 
@@ -73898,8 +77816,10 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // identifies the white-space and the structural characters
   json_character_block characters = json_character_block::classify(in);
   // The term "scalar" refers to anything except structural characters and white space
-  // (so letters, numbers, quotes).
-  // We want follows_scalar to mark anything that follows a non-quote scalar (so letters and numbers).
+  // (so letters, numbers, quotes). A scalar starts right after the end of something else:
+  // an operator, white space or a quote. follows_scalar_end marks every character in that
+  // position; potential_structural_start() removes the white space from it and adds the
+  // operators, which leaves the operators and the scalar starts.
   //
   // A terminal quote should either be followed by a structural character (comma, brace, bracket, colon)
   // or nothing. However, we still want ' "a string"true ' to mark the 't' of 'true' as a potential
@@ -73907,14 +77827,14 @@ simdjson_inline json_block json_scanner::next(const simd::simd8x64<uint8_t>& in)
   // may need to add an extra check when parsing strings.
   //
   // Performance: there are many ways to skin this cat.
-  const uint64_t nonquote_scalar = characters.scalar() & ~strings.quote();
-  uint64_t follows_nonquote_scalar = follows(nonquote_scalar, prev_scalar);
+  const uint64_t scalar_end = characters.op() | characters.whitespace() | strings.quote();
+  uint64_t follows_scalar_end = follows(scalar_end, prev_scalar_end);
   // We are returning a function-local object so either we get a move constructor
   // or we get copy elision.
   return json_block(
     strings,// strings is a function-local object so either it moves or the copy is elided.
     characters,
-    follows_nonquote_scalar
+    follows_scalar_end
   );
 }
 
@@ -74343,9 +78263,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -74475,6 +78397,511 @@ error_code json_minifier::minify(const uint8_t *buf, size_t len, uint8_t *dst, s
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_MINIFIER_H
 /* end file generic/stage1/json_minifier.h for rvv_vls */
+/* including generic/stage1/json_comment_scanner.h for rvv_vls: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for rvv_vls */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace rvv_vls {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace rvv_vls
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for rvv_vls */
+/* including generic/stage1/json_comment_stripper.h for rvv_vls: #include <generic/stage1/json_comment_stripper.h> */
+/* begin file generic/stage1/json_comment_stripper.h for rvv_vls */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_escape_scanner.h> */
+/* amalgamation skipped (editor-only): #include <generic/stage1/json_comment_scanner.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace rvv_vls {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments and the trailing commas of a JSON text with spaces,
+ * 64 bytes at a time, with the same result as json_comment_scanner.
+ *
+ * As in stage 1, the escaped characters and a prefix XOR of the quotes give
+ * the bytes inside strings. A block that starts outside of comments, has no
+ * slash outside of strings and no comma followed by white space and then by
+ * ] or }, is copied as it is. In a block with a comment, strip_block jumps
+ * from a comment start to its end and back, using the masks.
+ *
+ * Adding the bit after each comma to the white space mask carries it to the
+ * next byte that is not white space: a trailing comma lands on ] or }. A
+ * comma whose carry leaves the block is pending: the carry goes into the next
+ * block, until the next byte that is neither white space nor in a comment.
+ * Bytes up to 32 count as white space in the masks; blank_commas checks the
+ * bytes between a comma and the bracket exactly before the comma goes.
+ */
+class json_comment_stripper {
+public:
+  // dst is src, or it does not overlap src.
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+
+private:
+  using state = json_comment_scanner::state;
+  // The characters of a block, as bit masks. An escaped character is neither
+  // a quote, a comma nor a bracket.
+  struct masks {
+    uint64_t escaped;
+    uint64_t quote;
+    uint64_t slash;
+    uint64_t comma;
+    uint64_t closer;
+    uint64_t space;
+  };
+  template <bool copy>
+  static error_code strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept;
+  template <bool copy>
+  static void strip_one(const uint8_t *in_block, uint8_t *out, json_escape_scanner &escapes,
+                        state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+                        const uint8_t *text, const uint8_t *before) noexcept;
+  static state strip_block(uint8_t *block, state s, const masks &m, uint64_t escape_out,
+                           uint8_t *&pending_slash, uint8_t *&pending_comma,
+                           const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                           uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void find_commas(uint8_t *block, uint64_t comma, uint64_t closer, uint64_t space,
+                          uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept;
+  static void blank(uint8_t *block, uint64_t mask) noexcept;
+};
+
+// The bits from `from` to `to`, excluded.
+simdjson_inline uint64_t bit_range(size_t from, size_t to) noexcept {
+  const uint64_t below_to = (to < 64) ? (1ULL << to) - 1 : ~0ULL;
+  return below_to & (~0ULL << from);
+}
+
+// Overwrites the bytes of block whose bits are set in mask with spaces, eight
+// bytes at a time.
+simdjson_inline void json_comment_stripper::blank(uint8_t *block, uint64_t mask) noexcept {
+#if SIMDJSON_IS_BIG_ENDIAN
+  for (; mask != 0; mask &= mask - 1) { block[trailing_zeroes(mask)] = ' '; }
+#else
+  for (size_t w = 0; w < 64; w += 8) {
+    const uint64_t bits = (mask >> w) & 0xff;
+    if (bits == 0) { continue; }
+    uint64_t word;
+    std::memcpy(&word, block + w, 8);
+    uint64_t bytes = ~0ULL;
+    if (bits != 0xff) {
+      // Byte k of x keeps bit k of bits; each nonzero byte becomes 0xff.
+      const uint64_t x = (bits * 0x0101010101010101) & 0x8040201008040201;
+      bytes = (((x + 0x7f7f7f7f7f7f7f7f) & 0x8080808080808080) >> 7) * 0xff;
+    }
+    word = (word & ~bytes) | (0x2020202020202020 & bytes);
+    std::memcpy(block + w, &word, 8);
+  }
+#endif
+}
+
+// The last character of [begin, end) that is not white space, or NO_CHARACTER.
+simdjson_inline int last_significant(const uint8_t *begin, const uint8_t *end) noexcept {
+  while (end != begin) {
+    const uint8_t c = *--end;
+    if (!json_comment_scanner::is_space(c)) { return c; }
+  }
+  return json_comment_scanner::NO_CHARACTER;
+}
+
+simdjson_inline bool all_space(const uint8_t *begin, const uint8_t *end) noexcept {
+  return last_significant(begin, end) == json_comment_scanner::NO_CHARACTER;
+}
+
+// Overwrites the trailing commas of a block, whose comments are already
+// spaces, given the commas and brackets outside of strings and comments and
+// the bytes that are white space or in comments. The text that precedes the
+// block is [text, before).
+simdjson_never_inline void json_comment_stripper::blank_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  const bool carried = (partial < shifted) || (sum < partial) || (comma >> 63);
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t significant = ~(in.eq(' ') | in.eq('\t') | in.eq('\n') | in.eq('\r'));
+  for (uint64_t bits = sum & ~space & closer; bits != 0; bits &= bits - 1) {
+    const int t = trailing_zeroes(bits);
+    const uint64_t below = comma & ((1ULL << t) - 1);
+    if (below == 0) {
+      if ((significant & ((1ULL << t) - 1)) == 0 && all_space(pending_comma + 1, before) &&
+          json_comment_scanner::follows_value(last_significant(text, pending_comma))) {
+        *pending_comma = ' ';
+      }
+    } else {
+      const int i = 63 - leading_zeroes(below);
+      if ((significant & bit_range(size_t(i) + 1, size_t(t))) == 0) {
+        const uint64_t prev = significant & ((1ULL << i) - 1);
+        const int c = prev ? block[63 - leading_zeroes(prev)] : last_significant(text, before);
+        if (json_comment_scanner::follows_value(c)) { block[i] = ' '; }
+      }
+    }
+  }
+  if (!carried) {
+    pending_comma = nullptr;
+  } else if (comma != 0) {
+    pending_comma = block + 63 - leading_zeroes(comma);
+  }
+}
+
+// Tracks the pending comma through a block, and leaves the blocks with a
+// trailing comma to blank_commas. The arguments are those of blank_commas.
+simdjson_inline void json_comment_stripper::find_commas(uint8_t *block, uint64_t comma,
+    uint64_t closer, uint64_t space, uint8_t *&pending_comma, const uint8_t *text,
+    const uint8_t *before) noexcept {
+  const uint64_t shifted = comma << 1;
+  const uint64_t partial = shifted + space;
+  const uint64_t sum = partial + (pending_comma != nullptr ? 1 : 0);
+  if (simdjson_likely((sum & ~space & closer) == 0)) {
+    if ((partial < shifted) || (sum < partial) || (comma >> 63)) {
+      if (comma != 0) { pending_comma = block + 63 - leading_zeroes(comma); }
+    } else {
+      pending_comma = nullptr;
+    }
+  } else {
+    blank_commas(block, comma, closer, space, pending_comma, text, before);
+  }
+}
+
+// Strips a block that starts in a comment or after a slash, or that has a
+// slash outside of strings, and returns the state after it. The escaped
+// characters were found with the escape state at the start of the block; past
+// the end of a comment, they are still right, because a comment does not end
+// with a backslash.
+simdjson_never_inline json_comment_scanner::state json_comment_stripper::strip_block(
+    uint8_t *block, state s, const masks &m, uint64_t escape_out, uint8_t *&pending_slash,
+    uint8_t *&pending_comma, const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(block);
+  const uint64_t prev_in_string = (s == json_comment_scanner::IN_STRING || s == json_comment_scanner::IN_STRING_ESCAPED) ? ~0ULL : 0ULL;
+  const uint64_t star = in.eq('*');
+  const uint64_t lf = in.eq('\n');
+  const uint64_t cr = in.eq('\r');
+  // Bit k is set if bytes k and k+1 close a block comment.
+  const uint64_t comment_end = star & (m.slash >> 1);
+  const uint64_t quote_xor = prefix_xor(m.quote);
+  // The bytes in comments, which become spaces.
+  uint64_t blanked = 0;
+  // The bytes before p are done.
+  size_t p = 0;
+  state end;
+  if (s == json_comment_scanner::SLASH) {
+    if (block[0] == '/') {
+      *pending_slash = ' ';
+      s = json_comment_scanner::LINE_COMMENT;
+    } else if (block[0] == '*') {
+      *pending_slash = ' ';
+      blanked = 1;
+      s = json_comment_scanner::BLOCK_COMMENT;
+      p = 1;
+    } else {
+      s = json_comment_scanner::NORMAL;
+    }
+  } else if (s == json_comment_scanner::BLOCK_COMMENT_STAR) {
+    if (m.slash & 1) {
+      blanked = 1;
+      s = json_comment_scanner::NORMAL;
+      p = 1;
+    } else {
+      s = json_comment_scanner::BLOCK_COMMENT;
+    }
+  }
+  while (true) {
+    if (s == json_comment_scanner::LINE_COMMENT) {
+      const uint64_t ends = (lf | cr) & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends));
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = json_comment_scanner::LINE_COMMENT;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else if (s == json_comment_scanner::BLOCK_COMMENT) {
+      const uint64_t ends = comment_end & (~0ULL << p);
+      const size_t to = (ends == 0) ? 64 : size_t(trailing_zeroes(ends)) + 2;
+      blanked |= bit_range(p, to);
+      if (ends == 0) {
+        end = (star >> 63) ? json_comment_scanner::BLOCK_COMMENT_STAR : json_comment_scanner::BLOCK_COMMENT;
+        break;
+      }
+      if (to == 64) {
+        end = json_comment_scanner::NORMAL;
+        break;
+      }
+      p = to;
+      s = json_comment_scanner::NORMAL;
+    } else {
+      // Past the end of a comment (p > 0), the state is NORMAL: the quotes
+      // before p do not count.
+      const uint64_t from = ~0ULL << p;
+      const uint64_t in_string = quote_xor ^ (p == 0 ? prev_in_string : 0 - ((quote_xor >> (p - 1)) & 1));
+      const uint64_t outside = m.slash & ~m.escaped & ~in_string & from;
+      if (outside == 0) {
+        end = state(int(in_string >> 63) * 2 + int(escape_out));
+        break;
+      }
+      const size_t q = size_t(trailing_zeroes(outside));
+      if (q == 63) {
+        pending_slash = block + 63;
+        end = json_comment_scanner::SLASH;
+        break;
+      }
+      if (block[q + 1] == '/') {
+        p = q;
+        s = json_comment_scanner::LINE_COMMENT;
+      } else if (block[q + 1] == '*') {
+        blanked |= bit_range(q, q + 2);
+        if (q + 2 == 64) {
+          end = json_comment_scanner::BLOCK_COMMENT;
+          break;
+        }
+        p = q + 2;
+        s = json_comment_scanner::BLOCK_COMMENT;
+      } else {
+        p = q + 1;
+        s = json_comment_scanner::NORMAL;
+      }
+    }
+  }
+  // The line feeds and carriage returns in comments are kept.
+  blank(block, blanked & ~(lf | cr));
+  // Without the comments, the quotes give the strings of the whole block.
+  const uint64_t outside = ~(prefix_xor(m.quote & ~blanked) ^ prev_in_string) & ~blanked;
+  const uint64_t comma = m.comma & outside;
+  if (comma != 0 || pending_comma != nullptr) {
+    // A slash at the end may start a comment.
+    const uint64_t space = m.space | blanked | (end == json_comment_scanner::SLASH ? 1ULL << 63 : 0);
+    find_commas(block, comma, m.closer & outside, space, pending_comma, text, before);
+  }
+  return end;
+}
+
+// Strips the block at in_block into out, which is in_block or does not overlap
+// it. The text before out is [text, before).
+template <bool copy>
+simdjson_inline void json_comment_stripper::strip_one(const uint8_t *in_block, uint8_t *out,
+    json_escape_scanner &escapes, state &s, uint8_t *&pending_slash, uint8_t *&pending_comma,
+    const uint8_t *text, const uint8_t *before) noexcept {
+  const simd::simd8x64<uint8_t> in(in_block);
+  escapes.next_is_escaped = (s == json_comment_scanner::NORMAL_ESCAPED || s == json_comment_scanner::IN_STRING_ESCAPED) ? 1 : 0;
+  masks m;
+  m.escaped = escapes.next(in.eq('\\')).escaped;
+  const uint64_t escape_out = escapes.next_is_escaped;
+  m.quote = in.eq('"') & ~m.escaped;
+  m.slash = in.eq('/');
+  m.comma = in.eq(',') & ~m.escaped;
+  m.closer = (in.eq(']') | in.eq('}')) & ~m.escaped;
+  m.space = in.lteq(' ');
+  if (copy) { in.store(out); }
+  if (simdjson_likely(s <= json_comment_scanner::IN_STRING_ESCAPED)) {
+    const uint64_t prev_in_string = (s >= json_comment_scanner::IN_STRING) ? ~0ULL : 0ULL;
+    const uint64_t in_string = prefix_xor(m.quote) ^ prev_in_string;
+    if (simdjson_likely((m.slash & ~m.escaped & ~in_string) == 0)) {
+      s = state(int(in_string >> 63) * 2 + int(escape_out));
+      find_commas(out, m.comma & ~in_string, m.closer & ~in_string, m.space, pending_comma, text, before);
+      return;
+    }
+  }
+  s = strip_block(out, s, m, escape_out, pending_slash, pending_comma, text, before);
+}
+
+template <bool copy>
+simdjson_inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  json_escape_scanner escapes{};
+  state s = json_comment_scanner::NORMAL;
+  uint8_t *pending_slash = nullptr;
+  uint8_t *pending_comma = nullptr;
+  size_t i = 0;
+  for (; i + 64 <= len; i += 64) {
+    strip_one<copy>(src + i, dst + i, escapes, s, pending_slash, pending_comma, dst, dst + i);
+  }
+  if (i < len) {
+    // The spaces after the text do not change the result.
+    uint8_t block[64];
+    std::memset(block, ' ', 64);
+    std::memcpy(block, src + i, len - i);
+    strip_one<copy>(block, block, escapes, s, pending_slash, pending_comma, dst, dst + i);
+    std::memcpy(dst + i, block, len - i);
+  }
+  switch (s) {
+  case json_comment_scanner::IN_STRING:
+  case json_comment_scanner::IN_STRING_ESCAPED:
+    return UNCLOSED_STRING;
+  case json_comment_scanner::BLOCK_COMMENT:
+  case json_comment_scanner::BLOCK_COMMENT_STAR:
+    return UNCLOSED_COMMENT;
+  default:
+    return SUCCESS;
+  }
+}
+
+inline error_code json_comment_stripper::strip(const uint8_t *src, uint8_t *dst, size_t len) noexcept {
+  return src == dst ? strip<false>(src, dst, len) : strip<true>(src, dst, len);
+}
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace rvv_vls
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_STRIPPER_H
+/* end file generic/stage1/json_comment_stripper.h for rvv_vls */
 /* including generic/stage1/utf8_validator.h for rvv_vls: #include <generic/stage1/utf8_validator.h> */
 /* begin file generic/stage1/utf8_validator.h for rvv_vls */
 #ifndef SIMDJSON_SRC_GENERIC_STAGE1_UTF8_VALIDATOR_H
@@ -74498,11 +78925,38 @@ template<class checker>
 bool generic_validate_utf8(const uint8_t * input, size_t length) {
     checker c{};
     buf_block_reader<64> reader(input, length);
+#if SIMDJSON_UTF8_SKIP_ASCII_RUNS
+    while (reader.has_full_block()) {
+      if (is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+        c.check_ascii_input();
+        reader.advance();
+        while (reader.has_full_block()) {
+          if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()))) {
+            goto non_ascii;
+          }
+          reader.advance();
+          while (reader.block_index() + 128 < length) {
+            if (!is_ascii(simd::simd8x64<uint8_t>(reader.full_block()),
+                          simd::simd8x64<uint8_t>(reader.full_block() + 64))) {
+              break;
+            }
+            reader.advance();
+            reader.advance();
+          }
+        }
+        break;
+      }
+    non_ascii:
+      c.check_non_ascii_input(simd::simd8x64<uint8_t>(reader.full_block()));
+      reader.advance();
+    }
+#else
     while (reader.has_full_block()) {
       simd::simd8x64<uint8_t> in(reader.full_block());
       c.check_next_input(in);
       reader.advance();
     }
+#endif
     uint8_t block[64];
     reader.get_remainder_unpadded(block);
     simd::simd8x64<uint8_t> in(block);
@@ -76606,6 +81060,10 @@ simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_
   return rvv_vls::stage1::json_minifier::minify<64>(buf, len, dst, dst_len);
 }
 
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return rvv_vls::stage1::json_comment_stripper::strip(src, dst, len);
+}
+
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {
   this->buf = _buf;
   this->len = _len;
@@ -78231,11 +82689,10 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
 
   // Exponent: -123.456e-[78]
   auto start_exp = p;
-  int64_t exp_number = 0;
+  uint64_t exp_number = 0;
   while (parse_digit(*p, exp_number)) { ++p; }
-  // It is possible for parse_digit to overflow.
-  // In particular, it could overflow to INT64_MIN, and we cannot do - INT64_MIN.
-  // Thus we *must* check for possible overflow before we negate exp_number.
+  // parse_digit can wrap this uint64_t. The cap below runs before the
+  // conversion to int64_t, because a wrapped value must not be negated.
 
   // Performance notes: it may seem like combining the two "simdjson_unlikely checks" below into
   // a single simdjson_unlikely path would be faster. The reasoning is sound, but the compiler may
@@ -78266,12 +82723,12 @@ simdjson_warn_unused simdjson_inline error_code parse_exponent(simdjson_unused c
     // E.g., 0e999999999999999999999 is a fine number.
     if (p > start_exp+18) { exp_number = 999999999999999999; }
   }
-  // At this point, we know that exp_number is a sane, positive, signed integer.
+  // At this point, exp_number fits in a positive int64_t.
   // It is <= 999,999,999,999,999,999. As long as 'exponent' is in
   // [-8223372036854775808, 8223372036854775808], we won't overflow. Because 'exponent'
   // is bounded in magnitude by the size of the JSON input, we are fine in this universe.
   // To sum it up: the next line should never overflow.
-  exponent += (neg_exp ? -exp_number : exp_number);
+  exponent += (neg_exp ? -int64_t(exp_number) : int64_t(exp_number));
   return SUCCESS;
 }
 
@@ -79390,6 +83847,7 @@ public:
   ) const noexcept final;
   simdjson_warn_unused error_code minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept final;
   simdjson_warn_unused bool validate_utf8(const char *buf, size_t len) const noexcept final;
+  simdjson_warn_unused error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept final;
 };
 
 } // namespace fallback
@@ -80028,9 +84486,11 @@ simdjson_inline uint32_t filter_comma_delimited(
 
   if (keep_count == 0) { return 0; }
 
-  // Use standard boundary detection on the complete portion
+  // Every token before the last root comma belongs to this batch. The next
+  // batch starts after that comma, so a document dropped here would not be
+  // parsed later. The comma is the boundary, as an RS is for a JSON sequence.
   parser.n_structural_indexes = keep_count;
-  return find_next_document_index(parser);
+  return keep_count;
 }
 
 } // namespace stage1
@@ -80040,6 +84500,164 @@ simdjson_inline uint32_t filter_comma_delimited(
 
 #endif // SIMDJSON_SRC_GENERIC_STAGE1_FIND_NEXT_DOCUMENT_INDEX_H
 /* end file generic/stage1/find_next_document_index.h for fallback */
+/* including generic/stage1/json_comment_scanner.h for fallback: #include <generic/stage1/json_comment_scanner.h> */
+/* begin file generic/stage1/json_comment_scanner.h for fallback */
+#ifndef SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+
+/* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
+/* amalgamation skipped (editor-only): #define SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H */
+/* amalgamation skipped (editor-only): #include <generic/stage1/base.h> */
+/* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+namespace simdjson {
+namespace fallback {
+namespace {
+namespace stage1 {
+
+/**
+ * Overwrites the comments of a JSON text with spaces, one byte at a time.
+ * A line comment runs from // to the next line feed or carriage return,
+ * which is kept. A block comment runs from slash-star to star-slash; the
+ * line feeds and carriage returns inside it are kept, so that the lines and
+ * the offsets of the text do not change. Comments are not recognized inside
+ * strings.
+ *
+ * A backslash escapes the next byte inside and outside of strings, as in
+ * stage 1, so that the stripper and the parser agree on where strings are.
+ *
+ * A trailing comma is also overwritten with a space: a comma that follows a
+ * value and that is followed by ] or }, with only white space and comments in
+ * between. The other commas are kept, so that [,] remains invalid.
+ */
+struct json_comment_scanner {
+  // The first four states are the ones that the SIMD stripper can carry
+  // from one block to the next.
+  enum state : uint8_t {
+    NORMAL,
+    NORMAL_ESCAPED,
+    IN_STRING,
+    IN_STRING_ESCAPED,
+    SLASH, // A slash outside of strings, at slash_index.
+    LINE_COMMENT,
+    BLOCK_COMMENT,
+    BLOCK_COMMENT_STAR
+  };
+
+  static constexpr int NO_CHARACTER = -1;
+  static constexpr size_t NO_COMMA = SIZE_MAX;
+
+  state current{NORMAL};
+  size_t slash_index{0};
+  // The last character outside of strings and comments that is not white space.
+  int last{NO_CHARACTER};
+  // A comma that follows a value, and that only white space and comments follow.
+  size_t comma{NO_COMMA};
+
+  static simdjson_inline bool is_space(uint8_t c) noexcept {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+  }
+  static simdjson_inline bool follows_value(int c) noexcept {
+    return c != NO_CHARACTER && c != '[' && c != '{' && c != ',' && c != ':';
+  }
+
+  // Records the character c at i, outside of strings and comments, which is
+  // not white space. An escaped character is neither a comma nor a bracket.
+  simdjson_inline void significant(uint8_t *buf, size_t i, uint8_t c, bool escaped) noexcept {
+    if (!escaped && (c == ']' || c == '}') && comma != NO_COMMA) { buf[comma] = ' '; }
+    comma = (!escaped && c == ',' && follows_value(last)) ? i : NO_COMMA;
+    last = c;
+  }
+
+  // The state after the character c at i, outside of strings and comments.
+  simdjson_inline state normal(uint8_t *buf, size_t i, uint8_t c) noexcept {
+    if (c == '/') {
+      slash_index = i;
+      return SLASH;
+    }
+    if (is_space(c)) { return NORMAL; }
+    significant(buf, i, c, false);
+    if (c == '"') { return IN_STRING; }
+    if (c == '\\') { return NORMAL_ESCAPED; }
+    return NORMAL;
+  }
+
+  // Strips buf[start, end), which follows the bytes already scanned.
+  simdjson_inline void scan(uint8_t *buf, size_t start, size_t end) noexcept {
+    state s = current;
+    for (size_t i = start; i < end; i++) {
+      const uint8_t c = buf[i];
+      switch (s) {
+      case NORMAL:
+        s = normal(buf, i, c);
+        break;
+      case NORMAL_ESCAPED:
+        if (!is_space(c)) { significant(buf, i, c, true); }
+        s = NORMAL;
+        break;
+      case IN_STRING:
+        if (c == '"') {
+          s = NORMAL;
+        } else if (c == '\\') {
+          s = IN_STRING_ESCAPED;
+        }
+        break;
+      case IN_STRING_ESCAPED:
+        s = IN_STRING;
+        break;
+      case SLASH:
+        if (c == '/' || c == '*') {
+          buf[slash_index] = ' ';
+          buf[i] = ' ';
+          s = (c == '/') ? LINE_COMMENT : BLOCK_COMMENT;
+        } else {
+          significant(buf, slash_index, '/', false);
+          s = normal(buf, i, c);
+        }
+        break;
+      case LINE_COMMENT:
+        if (c == '\n' || c == '\r') {
+          s = NORMAL;
+        } else {
+          buf[i] = ' ';
+        }
+        break;
+      case BLOCK_COMMENT:
+      case BLOCK_COMMENT_STAR:
+        if (c == '/' && s == BLOCK_COMMENT_STAR) {
+          s = NORMAL;
+        } else {
+          s = (c == '*') ? BLOCK_COMMENT_STAR : BLOCK_COMMENT;
+        }
+        if (c != '\n' && c != '\r') {
+          buf[i] = ' ';
+        }
+        break;
+      }
+    }
+    current = s;
+  }
+
+  simdjson_inline error_code finish() const noexcept {
+    switch (current) {
+    case IN_STRING:
+    case IN_STRING_ESCAPED:
+      return UNCLOSED_STRING;
+    case BLOCK_COMMENT:
+    case BLOCK_COMMENT_STAR:
+      return UNCLOSED_COMMENT;
+    default:
+      return SUCCESS;
+    }
+  }
+};
+
+} // namespace stage1
+} // unnamed namespace
+} // namespace fallback
+} // namespace simdjson
+
+#endif // SIMDJSON_SRC_GENERIC_STAGE1_JSON_COMMENT_SCANNER_H
+/* end file generic/stage1/json_comment_scanner.h for fallback */
 /* including generic/stage2/stringparsing.h for fallback: #include <generic/stage2/stringparsing.h> */
 /* begin file generic/stage2/stringparsing.h for fallback */
 #include <cstdint>
@@ -81558,7 +86176,7 @@ simdjson_inline void validate_utf8_character() {
   if ((buf[idx] & 0x20) == 0) {
     // missing continuation
     if (simdjson_unlikely(idx+1 >= len || !is_continuation(buf[idx+1]))) {
-      if (idx+1 >= len && (is_streaming(partial) || is_cut_by_end(2))) { idx = len; return; }
+      if (idx+1 >= len && is_cut_by_end(2)) { idx = len; return; }
       error = UTF8_ERROR;
       idx++;
       return;
@@ -81573,7 +86191,7 @@ simdjson_inline void validate_utf8_character() {
   if ((buf[idx] & 0x10) == 0) {
     // missing continuation
     if (simdjson_unlikely(idx+2 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]))) {
-      if (idx+2 >= len && (is_streaming(partial) || is_cut_by_end(3))) { idx = len; return; }
+      if (idx+2 >= len && is_cut_by_end(3)) { idx = len; return; }
       error = UTF8_ERROR;
       idx++;
       return;
@@ -81589,7 +86207,7 @@ simdjson_inline void validate_utf8_character() {
   // 4-byte
   // missing continuation
   if (simdjson_unlikely(idx+3 >= len || !is_continuation(buf[idx+1]) || !is_continuation(buf[idx+2]) || !is_continuation(buf[idx+3]))) {
-    if (idx+3 >= len && (is_streaming(partial) || is_cut_by_end(4))) { idx = len; return; }
+    if (idx+3 >= len && is_cut_by_end(4)) { idx = len; return; }
     error = UTF8_ERROR;
     idx++;
     return;
@@ -81666,6 +86284,46 @@ simdjson_inline bool char_is_ascii_stop(uint8_t c) {
   return char_is_type(c, CHAR_TYPE_ESC_ASCII | CHAR_TYPE_NON_ASCII);
 }
 
+// Whether the bytes up to and including i end with an odd number of backslashes.
+static simdjson_never_inline bool ends_with_odd_backslashes(const uint8_t *buf, uint32_t i) {
+  bool odd = false;
+  while (buf[i] == '\\') {
+    odd = !odd;
+    if (i == 0) { break; }
+    i--;
+  }
+  return odd;
+}
+
+// Whether the byte at i is white space, an operator or an unescaped quote.
+static simdjson_inline bool ends_token(const uint8_t *buf, uint32_t i) {
+  switch (buf[i]) {
+    case ' ': case '\t': case '\n': case '\r':
+    case '[': case ']': case '{': case '}': case ',': case ':':
+      return true;
+    case '"':
+      return i == 0 || !ends_with_odd_backslashes(buf, i - 1);
+    default:
+      return false;
+  }
+}
+
+// As in json_scanner.h, a quote that touches the scalar before it does not start
+// a token. This is never valid JSON, so scan() indexes such quotes like others
+// and they are removed here. Returns the new end. Not inlined, and static, so
+// that the members stay in registers in scan().
+static simdjson_never_inline uint32_t *remove_quotes_after_scalars(const uint8_t *buf, uint32_t *begin, uint32_t *end, bool unclosed_string) {
+  // An unclosed string keeps its index: the truncation in scan() drops it.
+  uint32_t *const last = unclosed_string ? end - 1 : end;
+  uint32_t *out = begin;
+  for (const uint32_t *in = begin; in != last; in++) {
+    const uint32_t i = *in;
+    if (buf[i] != '"' || i == 0 || ends_token(buf, i - 1)) { *out++ = i; }
+  }
+  if (unclosed_string) { *out++ = *last; }
+  return out;
+}
+
 // Returns true if the string is unclosed.
 simdjson_inline bool validate_string() {
   idx++; // skip first quote
@@ -81679,11 +86337,13 @@ simdjson_inline bool validate_string() {
       return false;
     }
     if (buf[idx] == '\\') {
+      // Length first. parse_unpadded has no byte past len.
+      if (idx + 1 < len && simdjson_unlikely(buf[idx + 1] < 0x20)) { unescaped_chars = true; }
       idx += 2;
     } else if (simdjson_unlikely(buf[idx] & 0x80)) {
       validate_utf8_character();
     } else {
-      if (buf[idx] < 0x20) { error = UNESCAPED_CHARS; }
+      if (buf[idx] < 0x20) { unescaped_chars = true; }
       idx++;
     }
   }
@@ -81696,6 +86356,7 @@ simdjson_inline bool validate_string() {
 //
 simdjson_warn_unused simdjson_inline error_code scan() {
   bool unclosed_string = false;
+  bool quote_after_scalar = false;
   for (;idx<len;idx++) {
     do {
       if (!char_is_space(buf[idx])) { break; }
@@ -81712,17 +86373,23 @@ simdjson_warn_unused simdjson_inline error_code scan() {
     // Primitive or invalid character (invalid characters will be checked in stage 2)
     } else {
       // Anything else, add the structural and go until we find the next one.
-      // We also stop on RS (0x1E) so that RFC 7464 json_sequence inputs
-      // like `\x1e"a"\x1e"b"` produce a separate structural for each RS
-      // rather than being absorbed into a single primitive run, and on '"'
-      // so that an unclosed string still reaches validate_string(). Neither
-      // can occur inside a valid primitive.
+      // We also stop on '"' so that an unclosed string still reaches
+      // validate_string().
       add_structural();
-      while (idx+1<len && !char_is_space_or_operator(buf[idx+1]) &&
-             buf[idx+1] != 0x1e && buf[idx+1] != '"') {
+      while (idx+1<len && !char_is_space_or_operator(buf[idx+1])) {
+        if (simdjson_unlikely(buf[idx+1] == '"') && !ends_with_odd_backslashes(buf, idx)) {
+          // A quote right after RS starts the next record. The sequence filter
+          // accepts it indexed or not, so this does not need compaction.
+          // A quote glued to a real scalar still does.
+          if (buf[idx] != 0x1E) { quote_after_scalar = true; }
+          break;
+        }
         idx++;
-      };
+      }
     }
+  }
+  if (simdjson_unlikely(quote_after_scalar)) {
+    next_structural_index = remove_quotes_after_scalars(buf, parser.structural_indexes.get(), next_structural_index, unclosed_string);
   }
   // We pad beyond.
   // https://github.com/simdjson/simdjson/issues/906
@@ -81731,8 +86398,12 @@ simdjson_warn_unused simdjson_inline error_code scan() {
   next_structural_index[1] = len;
   next_structural_index[2] = 0;
   parser.n_structural_indexes = uint32_t(next_structural_index - parser.structural_indexes.get());
-  if (simdjson_unlikely(parser.n_structural_indexes == 0)) { return EMPTY; }
   parser.next_structural_index = 0;
+  // As in json_structural_indexer.h, before any truncation can discard it.
+  if (simdjson_unlikely(unescaped_chars)) { return UNESCAPED_CHARS; }
+  if (simdjson_unlikely(parser.n_structural_indexes == 0)) { return EMPTY; }
+  // Return a UTF-8 error before streaming truncation.
+  if (error != SUCCESS) { return error; }
   if (partial == stage1_mode::streaming_partial) {
     if(unclosed_string) {
       parser.n_structural_indexes--;
@@ -81871,6 +86542,7 @@ private:
   uint32_t len;
   uint32_t idx{0};
   error_code error{SUCCESS};
+  bool unescaped_chars{false};
   stage1_mode partial;
 }; // structural_scanner
 
@@ -81918,6 +86590,13 @@ static uint8_t jump_table[256 * 3] = {
     1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
     0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1, 0, 1, 1,
 };
+
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  if (src != dst && len != 0) { std::memcpy(dst, src, len); }
+  stage1::json_comment_scanner scanner{};
+  scanner.scan(dst, 0, len);
+  return scanner.finish();
+}
 
 simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept {
   size_t i = 0, pos = 0;
