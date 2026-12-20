@@ -1639,8 +1639,9 @@ and then assign values to the public members.
 Inherited members are deserialized as well. Public base classes are visited
 before the derived members, in base-clause order and depth first. A base type
 is visited once: with a diamond its members are read through the first public
-path, and in a non-virtual diamond the second base subobject keeps its default
-value. Non-public bases are not deserialized.
+path, and in a non-virtual diamond the second base subobject is not read from
+the JSON (it keeps its current value, the default for a fresh object).
+Non-public bases are not deserialized.
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
 except if the attribute is of a type like `std::optional` (`simdjson::concepts::optional_type`).

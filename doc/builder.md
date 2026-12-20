@@ -330,8 +330,9 @@ struct [[= simdjson::rename_all<simdjson::case_style::camel_case>]] Account {
 ```
 
 Enumerators can be renamed with `rename` (or `rename_all` on the enumeration), a
-structure annotated with `transparent` is serialized as its single data member, and the
-members of a member annotated with `flatten` are written in place of that member.
+structure annotated with `transparent` is serialized as its single data member and
+cannot have base classes, and the members of a member annotated with `flatten` are
+written in place of that member.
 See [Customizing (de)serialization with annotations](basics.md#customizing-deserialization-with-annotations)
 for the complete list, including the annotations that only affect deserialization
 (`alias`, `default_value`, `default_from`, `deny_unknown_fields`).

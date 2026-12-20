@@ -174,6 +174,11 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "extract_into is noexcept")
+  # The same applies to a with<Adapter> annotation on a member of a base class.
+  add_dual_compile_test(extract_into_inherited_throwing_adapter)
+  set_property(TEST extract_into_inherited_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_inherited_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into is noexcept")
   # A flattened member must be a structure read or written member by member.
   add_dual_compile_test(extract_into_flatten_string)
   set_property(TEST extract_into_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
@@ -184,11 +189,17 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure serialized")
   # A derived member that hides an inherited member collides on the JSON key in
-  # both directions.
+  # both directions; each direction has its own test so the expected diagnostic
+  # cannot satisfy the other.
   add_dual_compile_test(reflection_inherited_duplicate_key)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "duplicate JSON key")
+    "duplicate JSON key \"x\"")
+  # Two bases that declare the same JSON key collide during deserialization.
+  add_dual_compile_test(reflection_inherited_duplicate_key_deserialize)
+  set_property(TEST reflection_inherited_duplicate_key_deserialize_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_deserialize_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "accept the same JSON key \"x\"")
   # A transparent structure cannot have base classes.
   add_dual_compile_test(annotation_transparent_base)
   set_property(TEST annotation_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
@@ -198,5 +209,5 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   add_dual_compile_test(reflection_inherited_alias_collision)
   set_property(TEST reflection_inherited_alias_collision_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST reflection_inherited_alias_collision_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "accept the same JSON key")
+    "accept the same JSON key \"y\"")
 endif()

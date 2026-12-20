@@ -650,16 +650,20 @@ consteval std::vector<std::size_t> accepted_key_fields_for_type() {
 template <typename T>
 inline constexpr auto cached_accepted_key_fields = std::define_static_array(accepted_key_fields_for_type<T>());
 
-// True when T has a base class. Inherited members can repeat an identifier
-// (`struct D : B { int x; }` hides `B::x`), so the identifier-only fast paths
-// below cannot assume that keys are distinct when T has bases.
+// True when T has a public base class. Inherited members can repeat an
+// identifier (`struct D : B { int x; }` hides `B::x`), so the identifier-only
+// fast paths below cannot assume that keys are distinct when T has a public
+// base. A non-public base contributes no fields, so it does not affect the keys.
 template <typename T>
-consteval bool type_has_bases() {
-  return !std::meta::bases_of(^^T, std::meta::access_context::unchecked()).empty();
+consteval bool type_has_public_base() {
+  for (std::meta::info base : std::meta::bases_of(^^T, std::meta::access_context::unchecked())) {
+    if (std::meta::is_public(base)) { return true; }
+  }
+  return false;
 }
 
 template <typename T>
-inline constexpr bool type_has_bases_v = type_has_bases<T>();
+inline constexpr bool type_has_public_base_v = type_has_public_base<T>();
 
 // True when T, a public base, or a data member of either carries an annotation.
 // Without annotations in the public hierarchy the keys are the C++ identifiers:
@@ -695,21 +699,54 @@ consteval bool type_has_annotations() {
 template <typename T>
 inline constexpr bool type_has_annotations_v = type_has_annotations<T>();
 
-// True when no two eligible fields of T accept the same key. Otherwise one JSON
-// key would have to fill several members: this is reported at compile time.
-template <typename T>
-consteval bool accepted_keys_are_distinct() {
-  if constexpr (!type_has_annotations_v<T> && !type_has_bases_v<T>) {
-    // Direct member identifiers are unique within a type.
-    return true;
-  }
-  std::vector<const char *> keys = accepted_keys_for_type<T>();
-  for (std::size_t i = 0; i < keys.size(); ++i) {
-    for (std::size_t j = i + 1; j < keys.size(); ++j) {
-      if (std::string_view(keys[i]) == std::string_view(keys[j])) { return false; }
+// A repeated JSON key among the eligible fields of a structure, with the first
+// member that accepted it and the member that repeats it.
+struct duplicate_accepted_key {
+  bool found;
+  const char *key;
+  std::meta::info type;
+  std::meta::info first_member;
+  std::meta::info second_member;
+};
+
+consteval duplicate_accepted_key find_duplicate_accepted_key(
+    std::meta::info type, const std::vector<std::meta::info> &fields) {
+  struct seen_key {
+    const char *key;
+    std::meta::info member;
+  };
+  std::vector<seen_key> seen;
+  for (std::meta::info path : fields) {
+    std::meta::info leaf = field_leaf(path);
+    for (const char *key : accepted_keys_of(leaf)) {
+      for (const seen_key &previous : seen) {
+        if (std::string_view(previous.key) == std::string_view(key)) {
+          return {true, key, type, previous.member, leaf};
+        }
+      }
+      seen.push_back({key, leaf});
     }
   }
-  return true;
+  return {false, nullptr, type, std::meta::info{}, std::meta::info{}};
+}
+
+template <typename T>
+consteval duplicate_accepted_key duplicate_accepted_key_of() {
+  if constexpr (!type_has_annotations_v<T> && !type_has_public_base_v<T>) {
+    // Direct member identifiers are unique within a type.
+    return {false, nullptr, ^^T, std::meta::info{}, std::meta::info{}};
+  }
+  return find_duplicate_accepted_key(^^T, eligible_fields(^^T));
+}
+
+consteval std::string duplicate_accepted_key_message(const duplicate_accepted_key &duplicate) {
+  if (!duplicate.found) { return {}; }
+  return std::string("two members of structure ") +
+      std::string(std::meta::display_string_of(duplicate.type)) + " (" +
+      std::string(std::meta::display_string_of(duplicate.first_member)) + " and " +
+      std::string(std::meta::display_string_of(duplicate.second_member)) +
+      ") accept the same JSON key \"" + std::string(duplicate.key) +
+      "\" (check rename, alias, rename_all and flatten, including inherited members and base classes)";
 }
 
 // True when some accepted key of T is written with escape sequences in JSON (a
@@ -805,10 +842,10 @@ using selector_for = typename [: std::meta::substitute(
 // compile.
 template <typename T>
 consteval bool keys_fit_selector() {
-  if constexpr (!type_has_annotations_v<T> && !type_has_bases_v<T>) {
-    // Without annotations or bases the keys are the member identifiers: unique,
-    // and made only of characters the selector accepts. Only its length limits
-    // can reject them.
+  if constexpr (!type_has_annotations_v<T> && !type_has_public_base_v<T>) {
+    // Without annotations or public bases the keys are the member identifiers:
+    // unique, and made only of characters the selector accepts. Only its length
+    // limits can reject them.
     if (cached_eligible_fields<T>.size() > 255) { return false; }
     for (std::meta::info path : cached_eligible_fields<T>) {
       if (std::meta::identifier_of(field_leaf(path)).size() > 63) { return false; }
@@ -1225,9 +1262,10 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
       return key_selector_reflection_detail::deserialize_member<mem>(val, out.[:mem:]);
     }
   } else {
-  static_assert(key_selector_reflection_detail::accepted_keys_are_distinct<T>(),
-                "two members of this structure accept the same JSON key (check rename, alias, "
-                "rename_all and flatten, including inherited members and base classes)");
+  constexpr key_selector_reflection_detail::duplicate_accepted_key duplicate_key =
+      key_selector_reflection_detail::duplicate_accepted_key_of<T>();
+  static_assert(!duplicate_key.found,
+                key_selector_reflection_detail::duplicate_accepted_key_message(duplicate_key));
   SIMDJSON_IMPLEMENTATION::ondemand::object obj;
   if constexpr (std::is_same_v<std::remove_cvref_t<ValT>, SIMDJSON_IMPLEMENTATION::ondemand::object>) {
     obj = val;

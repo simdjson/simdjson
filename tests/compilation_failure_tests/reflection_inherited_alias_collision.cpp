@@ -20,9 +20,10 @@ struct derived : base {
 
 int main() {
   ondemand::parser parser;
-  auto json = R"({"x":1,"y":2})"_padded;
+  auto json = R"({"x":1,"z":3})"_padded;
   ondemand::document doc;
   if (parser.iterate(json).get(doc) != SUCCESS) { return 1; }
   derived d{};
-  return doc.get<derived>().get(d) == SUCCESS ? 0 : 1;
+  if (doc.get<derived>().get(d) != SUCCESS) { return 1; }
+  return static_cast<base &>(d).x == 1 && d.z == 3 ? 0 : 1;
 }

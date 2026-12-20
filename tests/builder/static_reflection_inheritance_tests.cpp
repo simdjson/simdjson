@@ -225,6 +225,15 @@ struct [[= simdjson::deny_unknown_fields]] StrictPrivateDerived : private Privat
   int get_base_value() const { return base_value; }
 };
 
+struct ProtectedBase {
+  int base_value = 7;
+};
+struct ProtectedDerived : protected ProtectedBase {
+  int own_value = 0;
+  void set_base_value(int value) { base_value = value; }
+  int get_base_value() const { return base_value; }
+};
+
 // A base annotated transparent is still serialized member by member: the
 // transparent annotation applies only to the root type.
 struct [[= simdjson::transparent]] TransparentBase {
@@ -251,11 +260,26 @@ struct LongStringDerived : LongStringBase {
   int extra = 0;
 };
 
+struct BitFieldOwn {
+  unsigned flags : 4;
+  int value;
+};
+struct BitFieldBase {
+  unsigned bits : 5;
+  int base_value;
+};
+struct BitFieldDerived : BitFieldBase {
+  unsigned extra : 3;
+};
+
 // A with<Adapter> serializer in a base writes through the string_builder and
 // has no compile-time size bound, so the derived type must not take the
 // bounded unchecked-writer path.
 static_assert(!simdjson::builder::bound_detail::is_bounded_v<AdapterDerived>,
               "a with<Adapter> serializer in a base has an unknown output size");
+
+static_assert(simdjson::builder::annotation_detail::is_recursive_v<RecursiveHolder>,
+              "a member pointing to the derived type through a base is recursive");
 
 template <typename T>
 simdjson::error_code parse_as(const std::string &json, T &out) {
@@ -264,6 +288,26 @@ simdjson::error_code parse_as(const std::string &json, T &out) {
   simdjson::padded_string padded(json);
   SIMDJSON_TRY(parser.iterate(padded).get(doc));
   return doc.get<T>().get(out);
+}
+
+template <simdjson::constevalutil::fixed_string... Names, typename T>
+simdjson::error_code extract_into_as(const std::string &json, T &out) {
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::padded_string padded(json);
+  SIMDJSON_TRY(parser.iterate(padded).get(doc));
+  return doc.extract_into<Names...>(out);
+}
+
+template <simdjson::constevalutil::fixed_string... Names, typename T>
+simdjson::error_code extract_into_object_as(const std::string &json, T &out) {
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::ondemand::object obj;
+  simdjson::padded_string padded(json);
+  SIMDJSON_TRY(parser.iterate(padded).get(doc));
+  SIMDJSON_TRY(doc.get_object().get(obj));
+  return obj.extract_into<Names...>(out);
 }
 
 #endif // SIMDJSON_STATIC_REFLECTION
@@ -644,6 +688,79 @@ bool inherited_extract_from_test() {
   TEST_SUCCEED();
 }
 
+bool inherited_extract_into_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  const std::string json =
+      R"({"extra":2,"offset":20,"base_name":"n","base_id":11,"limit":10})";
+  ExtractDerived all{};
+  ASSERT_SUCCESS((extract_into_as<"base_id", "base_name", "limit", "offset", "extra">(json, all)));
+  ASSERT_EQUAL(all.base_id, 11);
+  ASSERT_EQUAL(all.name, "n");
+  ASSERT_EQUAL(all.part.limit, 10);
+  ASSERT_EQUAL(all.part.offset, 20);
+  ASSERT_EQUAL(all.extra, 2);
+
+  // The object path shares extract_members with the document path.
+  ExtractDerived via_object{};
+  ASSERT_SUCCESS((extract_into_object_as<"base_id", "extra">(json, via_object)));
+  ASSERT_EQUAL(via_object.base_id, 11);
+  ASSERT_EQUAL(via_object.extra, 2);
+  ASSERT_EQUAL(via_object.name, "");
+  ASSERT_EQUAL(via_object.part.limit, 0);
+
+  // Requesting the flattened member by name extracts all of its members.
+  ExtractDerived flattened{};
+  ASSERT_SUCCESS((extract_into_as<"part">(json, flattened)));
+  ASSERT_EQUAL(flattened.part.limit, 10);
+  ASSERT_EQUAL(flattened.part.offset, 20);
+  ASSERT_EQUAL(flattened.base_id, 0);
+  ASSERT_EQUAL(flattened.name, "");
+  ASSERT_EQUAL(flattened.extra, 0);
+
+  // A subset of inherited and own members, in JSON order different from field order.
+  ExtractDerived subset{};
+  ASSERT_SUCCESS((extract_into_as<"extra", "base_id">(json, subset)));
+  ASSERT_EQUAL(subset.base_id, 11);
+  ASSERT_EQUAL(subset.extra, 2);
+  ASSERT_EQUAL(subset.name, "");
+  ASSERT_EQUAL(subset.part.limit, 0);
+
+  // A missing requested inherited member is an error.
+  ExtractDerived missing{};
+  ASSERT_ERROR((extract_into_as<"base_id", "base_name">(R"({"base_id":1})", missing)),
+               simdjson::NO_SUCH_FIELD);
+
+  // Defaults of inherited members apply when the key is missing.
+  DefaultsDerived defaults{};
+  ASSERT_SUCCESS((extract_into_as<"host", "port", "timeout", "note">(R"({"host":"h"})", defaults)));
+  ASSERT_EQUAL(defaults.host, "h");
+  ASSERT_EQUAL(defaults.port, 8080);
+  ASSERT_EQUAL(defaults.timeout, 30);
+  ASSERT_FALSE(defaults.note.has_value());
+  ASSERT_EQUAL(defaults.level, 0);
+
+  // An alias of an inherited member can be requested.
+  RenamedDerived aliased{};
+  ASSERT_SUCCESS((extract_into_as<"label">(R"({"base_id":1,"label":"l","derived_id":2})", aliased)));
+  ASSERT_EQUAL(aliased.id, 0);
+  ASSERT_EQUAL(aliased.name, "l");
+  ASSERT_EQUAL(aliased.other, 0);
+
+  // The shared base of a virtual diamond is extracted once.
+  VirtualDiamond diamond{};
+  ASSERT_SUCCESS((extract_into_as<"root_id", "left_id", "right_id", "leaf_id">(
+      R"({"leaf_id":4,"right_id":3,"root_id":1,"left_id":2})", diamond)));
+  ASSERT_EQUAL(diamond.root_id, 1);
+  ASSERT_EQUAL(diamond.left_id, 2);
+  ASSERT_EQUAL(diamond.right_id, 3);
+  ASSERT_EQUAL(diamond.leaf_id, 4);
+  ASSERT_EQUAL(static_cast<VirtualLeft &>(diamond).root_id, 1);
+  ASSERT_EQUAL(static_cast<VirtualRight &>(diamond).root_id, 1);
+#endif
+  TEST_SUCCEED();
+}
+
 bool empty_base_test() {
   TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
@@ -686,6 +803,16 @@ bool private_base_test() {
   // A non-public base key is not part of the serialized form and is rejected
   // by deny_unknown_fields.
   ASSERT_ERROR(parse_as(R"({"base_value":9,"own_value":2})", strict_parsed), simdjson::UNKNOWN_FIELD);
+
+  ProtectedDerived protected_original;
+  protected_original.set_base_value(9);
+  protected_original.own_value = 2;
+  ASSERT_SUCCESS(simdjson::to_json(protected_original).get(out));
+  ASSERT_EQUAL(out, R"({"own_value":2})");
+  ProtectedDerived protected_parsed;
+  ASSERT_SUCCESS(parse_as(R"({"base_value":99,"own_value":3})", protected_parsed));
+  ASSERT_EQUAL(protected_parsed.get_base_value(), 7);
+  ASSERT_EQUAL(protected_parsed.own_value, 3);
 #endif
   TEST_SUCCEED();
 }
@@ -749,20 +876,45 @@ bool adapter_in_base_bound_test() {
 bool bounded_fields_include_base_test() {
   TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
+  static_assert(simdjson::builder::bound_detail::is_bounded_v<LongStringDerived>,
+                "the bounded writer path must be used for LongStringDerived");
   LongStringDerived original;
   original.text = std::string(100, 'a');
   original.path = std::string(80, 'b');
   original.extra = 1;
   std::string out;
   ASSERT_SUCCESS(simdjson::to_json(original).get(out));
+  ASSERT_TRUE(out.size() >= 2);
   // fields_bound covers the base members as well as the derived member; the
   // surrounding braces are not part of it.
-  ASSERT_TRUE(simdjson::builder::bound_detail::fields_bound(original) >= out.size() - 2);
+  const size_t bound = simdjson::builder::bound_detail::fields_bound(original);
+  ASSERT_TRUE(bound >= out.size() - 2);
+  // The bound is not arbitrarily inflated: the worst case is six bytes per
+  // string byte plus the keys and the integer.
+  ASSERT_TRUE(bound <= 6 * (original.text.size() + original.path.size()) + 64);
   LongStringDerived parsed;
   ASSERT_SUCCESS(parse_as(out, parsed));
   ASSERT_EQUAL(parsed.text.size(), 100);
   ASSERT_EQUAL(parsed.path.size(), 80);
   ASSERT_EQUAL(parsed.extra, 1);
+#endif
+  TEST_SUCCEED();
+}
+
+bool bit_field_serialization_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  BitFieldOwn own{9, 3};
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(own).get(out));
+  ASSERT_EQUAL(out, R"({"flags":9,"value":3})");
+
+  BitFieldDerived derived{};
+  derived.bits = 17;
+  derived.base_value = 4;
+  derived.extra = 5;
+  ASSERT_SUCCESS(simdjson::to_json(derived).get(out));
+  ASSERT_EQUAL(out, R"({"bits":17,"base_value":4,"extra":5})");
 #endif
   TEST_SUCCEED();
 }
@@ -798,12 +950,14 @@ bool run() {
       && inherited_conditional_and_one_way_skip_test()
       && inherited_deny_unknown_fields_test()
       && inherited_extract_from_test()
+      && inherited_extract_into_test()
       && empty_base_test()
       && private_base_test()
       && transparent_base_not_applied_test()
       && base_pointer_to_derived_test()
       && adapter_in_base_bound_test()
-      && bounded_fields_include_base_test();
+      && bounded_fields_include_base_test()
+      && bit_field_serialization_test();
 }
 
 } // namespace inheritance_tests
