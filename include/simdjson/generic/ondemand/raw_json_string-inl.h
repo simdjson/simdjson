@@ -84,12 +84,17 @@ simdjson_inline bool raw_json_string::is_known_free_from_quote(std::string_view 
 #if defined(__GNUC__) || defined(__clang__)
   // Copy the size first: GCC folds __builtin_constant_p of an expression
   // holding a function call to false before inlining. When target is a
-  // compile-time constant, the size is a constant and the scan below folds
-  // away. Otherwise we return false, and the scan is never emitted.
+  // compile-time constant, the loop unrolled below folds away. Otherwise we
+  // return false and the scan is never emitted.
   const size_t size{target.size()};
-  if(!__builtin_constant_p(size)) { return false; }
+  if(!__builtin_constant_p(size) || size > 64) { return false; }
   bool has_quote{false};
-  for(char c : target) { has_quote |= (c == '"'); }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC unroll 64
+#elif defined(__clang__)
+#pragma clang loop unroll(full)
+#endif
+  for (size_t i = 0; i < size; i++) { has_quote |= (target[i] == '"'); }
   return !has_quote;
 #else
   (void)target;
