@@ -4,8 +4,7 @@
   "description": "",
   "main": "generatelargejson.js",
   "dependencies": {
-    "faker": "^4.1.0",
-    "fs": "0.0.1-security"
+    "faker": "^4.1.0"
   },
   "devDependencies": {},
   "scripts": {
