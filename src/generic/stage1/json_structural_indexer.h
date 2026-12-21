@@ -106,9 +106,6 @@ public:
 #endif
 #ifdef SIMDJSON_STRUCTURAL_INDEXER_STEP
     static constexpr const int STEP = SIMDJSON_STRUCTURAL_INDEXER_STEP;
-#else
-    static constexpr const int STEP = 4;
-#endif
     static constexpr const int STEP_UNTIL = 24;
 
     write_indexes_stepped<0, STEP_UNTIL, STEP>(dst, idx, bits, cnt);
@@ -119,6 +116,22 @@ public:
         }
       }
     }
+#else
+    // Blocks with more than eight structural characters are common in dense
+    // arrays of numbers, where pairs avoid writing more indexes than needed.
+    write_indexes<0, 4>(dst, idx, bits);
+    if (simdjson_unlikely(4 < cnt)) {
+      write_indexes<4, 4>(dst, idx, bits);
+      if (simdjson_unlikely(8 < cnt)) {
+        write_indexes_stepped<8, 24, 2>(dst, idx, bits, cnt);
+      }
+    }
+    if (simdjson_unlikely(24 < cnt)) {
+      for (int i = 24; i < cnt; i++) {
+        write_index(dst, idx, bits, i);
+      }
+    }
+#endif
 
     this->tail = dst + cnt;
   }
