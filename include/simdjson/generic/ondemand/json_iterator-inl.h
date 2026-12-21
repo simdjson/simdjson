@@ -388,7 +388,8 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
-  return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+  return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool,
+    STEP >= 16 && STEP <= 64 && !SIMDJSON_IMPLEMENTATION_IS(fallback)>());
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
