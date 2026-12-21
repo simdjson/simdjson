@@ -47,6 +47,21 @@ struct ConditionalSkips {
   int always = 0;
 };
 
+struct FlattenPredicateInner {
+  int a = 0;
+  int b = 0;
+};
+inline int flatten_predicate_calls = 0;
+inline bool flatten_predicate_result = false;
+inline bool flatten_member_skip(const FlattenPredicateInner &) {
+  ++flatten_predicate_calls;
+  return flatten_predicate_result;
+}
+struct FlattenPredicateOuter {
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<flatten_member_skip>]] FlattenPredicateInner inner{};
+  int tail = 0;
+};
+
 struct Settings {
   std::string host = "";
   [[= simdjson::default_value]] int port = 8080;
@@ -1002,6 +1017,38 @@ bool flatten_member_name_collision_test() {
   TEST_SUCCEED();
 }
 
+bool flatten_predicate_group_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  FlattenPredicateOuter outer;
+  outer.inner.a = 1;
+  outer.inner.b = 2;
+  outer.tail = 3;
+  flatten_predicate_result = false;
+  flatten_predicate_calls = 0;
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(outer).get(out));
+  ASSERT_EQUAL(flatten_predicate_calls, 1);
+  ASSERT_EQUAL(out, R"({"a":1,"b":2,"tail":3})");
+  flatten_predicate_result = true;
+  flatten_predicate_calls = 0;
+  ASSERT_SUCCESS(simdjson::to_json(outer).get(out));
+  ASSERT_EQUAL(flatten_predicate_calls, 1);
+  ASSERT_EQUAL(out, R"({"tail":3})");
+  flatten_predicate_result = false;
+  flatten_predicate_calls = 0;
+  ASSERT_SUCCESS((simdjson::extract_from<"inner">(outer).get(out)));
+  ASSERT_EQUAL(flatten_predicate_calls, 1);
+  ASSERT_EQUAL(out, R"({"a":1,"b":2})");
+  flatten_predicate_result = true;
+  flatten_predicate_calls = 0;
+  ASSERT_SUCCESS((simdjson::extract_from<"inner">(outer).get(out)));
+  ASSERT_EQUAL(flatten_predicate_calls, 1);
+  ASSERT_EQUAL(out, R"({})");
+#endif
+  TEST_SUCCEED();
+}
+
 bool run_all() {
   return rename_serialize_test()
       && rename_deserialize_test()
@@ -1037,7 +1084,8 @@ bool run_all() {
       && throwing_adapter_test()
       && throwing_skip_serializing_if_test()
       && transparent_recursive_test()
-      && flatten_member_name_collision_test();
+      && flatten_member_name_collision_test()
+      && flatten_predicate_group_test();
 }
 
 } // namespace annotation_tests

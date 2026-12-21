@@ -193,6 +193,40 @@ struct [[= simdjson::deny_unknown_fields]] StrictDerived : StrictBase {
   int extra = 0;
 };
 
+struct [[= simdjson::deny_unknown_fields]] AnnotatedStrictBase {
+  int base_id = 0;
+};
+struct PlainFromStrictBase : AnnotatedStrictBase {
+  int extra = 0;
+};
+
+struct PlainCamelBase {
+  int base_field = 0;
+};
+struct [[= simdjson::rename_all<simdjson::case_style::camel_case>]] CamelDerivedOnly : PlainCamelBase {
+  int extra_field = 0;
+};
+
+struct SharedBaseMembers {
+  int base_id = 0;
+  const int version = 2;
+  int hidden_value() const { return secret; }
+private:
+  int secret = 7;
+};
+struct [[= simdjson::deny_unknown_fields]] StrictSharedDerived : SharedBaseMembers {
+  int extra = 0;
+};
+
+struct ReferenceBase {
+  int &ref;
+  explicit ReferenceBase(int &r) : ref(r) {}
+};
+struct ReferenceDerived : ReferenceBase {
+  int other = 0;
+  explicit ReferenceDerived(int &r) : ReferenceBase(r) {}
+};
+
 struct ExtractBase {
   int base_id = 0;
   [[= simdjson::rename<"base_name">]] std::string name{};
@@ -302,6 +336,15 @@ simdjson::error_code parse_as(const std::string &json, T &out) {
   simdjson::padded_string padded(json);
   SIMDJSON_TRY(parser.iterate(padded).get(doc));
   return doc.get<T>().get(out);
+}
+
+template <typename T>
+simdjson::error_code parse_into(const std::string &json, T &out) {
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::padded_string padded(json);
+  SIMDJSON_TRY(parser.iterate(padded).get(doc));
+  return doc.get(out);
 }
 
 template <simdjson::constevalutil::fixed_string... Names, typename T>
@@ -698,6 +741,96 @@ bool inherited_extract_from_test() {
   adapted.extra = 3;
   ASSERT_SUCCESS((simdjson::extract_from<"enabled", "extra">(adapted).get(out)));
   ASSERT_EQUAL(out, R"({"enabled":"yes","extra":3})");
+
+  FlattenWithBaseHolder holder;
+  holder.nested.flat_base = 5;
+  holder.nested.flat_own = 6;
+  ASSERT_SUCCESS((simdjson::extract_from<"flat_base">(holder).get(out)));
+  ASSERT_EQUAL(out, R"({"flat_base":5})");
+  ASSERT_SUCCESS((simdjson::extract_from<"nested">(holder).get(out)));
+  ASSERT_EQUAL(out, R"({"flat_base":5,"flat_own":6})");
+
+  NonVirtualDiamond diamond;
+  static_cast<NonVirtualLeft &>(diamond).root_value = 5;
+  static_cast<NonVirtualLeft &>(diamond).left_value = 2;
+  static_cast<NonVirtualRight &>(diamond).right_value = 3;
+  diamond.leaf_value = 4;
+  ASSERT_SUCCESS((simdjson::extract_from<"root_value", "leaf_value">(diamond).get(out)));
+  ASSERT_EQUAL(out, R"({"root_value":5,"leaf_value":4})");
+
+  MixedDiamond mixed;
+  mixed.private_id = 1;
+  static_cast<MixedPublic &>(mixed).root_id = 2;
+  mixed.public_id = 3;
+  mixed.leaf_id = 4;
+  ASSERT_SUCCESS((simdjson::extract_from<"root_id", "public_id">(mixed).get(out)));
+  ASSERT_EQUAL(out, R"({"root_id":2,"public_id":3})");
+#endif
+  TEST_SUCCEED();
+}
+
+bool base_annotation_scope_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  PlainFromStrictBase plain;
+  plain.base_id = 1;
+  plain.extra = 2;
+  ASSERT_SUCCESS(parse_as(R"({"base_id":1,"extra":2,"other":3})", plain));
+  ASSERT_EQUAL(plain.base_id, 1);
+  ASSERT_EQUAL(plain.extra, 2);
+
+  CamelDerivedOnly camel;
+  camel.base_field = 3;
+  camel.extra_field = 4;
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(camel).get(out));
+  ASSERT_EQUAL(out, R"({"base_field":3,"extraField":4})");
+  CamelDerivedOnly parsed;
+  ASSERT_SUCCESS(parse_as(R"({"base_field":3,"extraField":4})", parsed));
+  ASSERT_EQUAL(parsed.base_field, 3);
+  ASSERT_EQUAL(parsed.extra_field, 4);
+#endif
+  TEST_SUCCEED();
+}
+
+bool shared_base_members_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  StrictSharedDerived original;
+  original.base_id = 1;
+  original.extra = 3;
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(original).get(out));
+  ASSERT_EQUAL(out, R"({"base_id":1,"version":2,"secret":7,"extra":3})");
+  StrictSharedDerived parsed;
+  ASSERT_SUCCESS(parse_into(out, parsed));
+  ASSERT_EQUAL(parsed.base_id, 1);
+  ASSERT_EQUAL(parsed.extra, 3);
+  ASSERT_EQUAL(parsed.version, 2);
+  ASSERT_EQUAL(parsed.hidden_value(), 7);
+  ASSERT_SUCCESS(parse_into(R"({"base_id":1,"version":9,"secret":99,"extra":3})", parsed));
+  ASSERT_EQUAL(parsed.version, 2);
+  ASSERT_EQUAL(parsed.hidden_value(), 7);
+  ASSERT_ERROR(parse_into(R"({"base_id":1,"version":2,"secret":7,"extra":3,"other":4})", parsed),
+               simdjson::UNKNOWN_FIELD);
+  std::string extracted;
+  ASSERT_SUCCESS((simdjson::extract_from<"version", "extra">(original).get(extracted)));
+  ASSERT_EQUAL(extracted, R"({"version":2,"extra":3})");
+#endif
+  TEST_SUCCEED();
+}
+
+bool reference_base_member_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  int value = 5;
+  ReferenceDerived original{value};
+  original.other = 6;
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(original).get(out));
+  ASSERT_EQUAL(out, R"({"ref":5,"other":6})");
+  ASSERT_SUCCESS((simdjson::extract_from<"ref">(original).get(out)));
+  ASSERT_EQUAL(out, R"({"ref":5})");
 #endif
   TEST_SUCCEED();
 }
@@ -770,6 +903,38 @@ bool inherited_extract_into_test() {
   ASSERT_EQUAL(diamond.leaf_id, 4);
   ASSERT_EQUAL(static_cast<VirtualLeft &>(diamond).root_id, 1);
   ASSERT_EQUAL(static_cast<VirtualRight &>(diamond).root_id, 1);
+
+  AdapterDerived adapted{};
+  ASSERT_SUCCESS((extract_into_as<"enabled", "extra">(R"({"enabled":"yes","extra":3})", adapted)));
+  ASSERT_TRUE(adapted.enabled);
+  ASSERT_EQUAL(adapted.extra, 3);
+  ASSERT_EQUAL(adapted.count, 0);
+
+  FlattenWithBaseHolder flat{};
+  ASSERT_SUCCESS((extract_into_as<"flat_base">(R"({"flat_base":5,"flat_own":6})", flat)));
+  ASSERT_EQUAL(static_cast<FlattenedPartBase &>(flat.nested).flat_base, 5);
+  ASSERT_EQUAL(flat.nested.flat_own, 0);
+  FlattenWithBaseHolder flat_all{};
+  ASSERT_SUCCESS((extract_into_as<"nested">(R"({"flat_base":5,"flat_own":6})", flat_all)));
+  ASSERT_EQUAL(static_cast<FlattenedPartBase &>(flat_all.nested).flat_base, 5);
+  ASSERT_EQUAL(flat_all.nested.flat_own, 6);
+
+  NonVirtualDiamond non_virtual{};
+  ASSERT_SUCCESS((extract_into_as<"root_value", "left_value", "right_value", "leaf_value">(
+      R"({"root_value":42,"left_value":10,"right_value":20,"leaf_value":30})", non_virtual)));
+  ASSERT_EQUAL(static_cast<NonVirtualLeft &>(non_virtual).root_value, 42);
+  ASSERT_EQUAL(static_cast<NonVirtualRight &>(non_virtual).root_value, -1);
+  ASSERT_EQUAL(static_cast<NonVirtualLeft &>(non_virtual).left_value, 10);
+  ASSERT_EQUAL(static_cast<NonVirtualRight &>(non_virtual).right_value, 20);
+  ASSERT_EQUAL(non_virtual.leaf_value, 30);
+
+  MixedDiamond mixed{};
+  ASSERT_SUCCESS((extract_into_as<"root_id", "private_id", "public_id", "leaf_id">(
+      R"({"root_id":20,"private_id":10,"public_id":30,"leaf_id":40})", mixed)));
+  ASSERT_EQUAL(static_cast<MixedPublic &>(mixed).root_id, 20);
+  ASSERT_EQUAL(mixed.private_id, 10);
+  ASSERT_EQUAL(mixed.public_id, 30);
+  ASSERT_EQUAL(mixed.leaf_id, 40);
 #endif
   TEST_SUCCEED();
 }
@@ -1017,6 +1182,9 @@ bool run() {
       && root_default_value_scope_test()
       && inherited_conditional_and_one_way_skip_test()
       && inherited_deny_unknown_fields_test()
+      && base_annotation_scope_test()
+      && shared_base_members_test()
+      && reference_base_member_test()
       && inherited_extract_from_test()
       && inherited_extract_into_test()
       && empty_base_test()

@@ -698,20 +698,20 @@ template <typename T>
 inline constexpr bool type_has_annotations_v = type_has_annotations<T>();
 
 // A repeated JSON key among the eligible fields of a structure, with the first
-// member that accepted it and the member that repeats it.
+// and second field paths that accept it.
 struct duplicate_accepted_key {
   bool found;
   const char *key;
   std::meta::info type;
-  std::meta::info first_member;
-  std::meta::info second_member;
+  std::meta::info first_path;
+  std::meta::info second_path;
 };
 
 consteval duplicate_accepted_key find_duplicate_accepted_key(
     std::meta::info type, const std::vector<std::meta::info> &fields) {
   struct seen_key {
     const char *key;
-    std::meta::info member;
+    std::meta::info path;
   };
   std::vector<seen_key> seen;
   for (std::meta::info path : fields) {
@@ -719,10 +719,10 @@ consteval duplicate_accepted_key find_duplicate_accepted_key(
     for (const char *key : accepted_keys_of(leaf)) {
       for (const seen_key &previous : seen) {
         if (std::string_view(previous.key) == std::string_view(key)) {
-          return {true, key, type, previous.member, leaf};
+          return {true, key, type, previous.path, path};
         }
       }
-      seen.push_back({key, leaf});
+      seen.push_back({key, path});
     }
   }
   return {false, nullptr, type, std::meta::info{}, std::meta::info{}};
@@ -737,17 +737,12 @@ consteval duplicate_accepted_key duplicate_accepted_key_of() {
   return find_duplicate_accepted_key(^^T, eligible_fields(^^T));
 }
 
-consteval std::string duplicate_key_member_name(std::meta::info member) {
-  return std::string(std::meta::display_string_of(std::meta::parent_of(member))) + "::" +
-      std::string(std::meta::identifier_of(member));
-}
-
 consteval std::string duplicate_accepted_key_message(const duplicate_accepted_key &duplicate) {
   if (!duplicate.found) { return {}; }
   return std::string("two members of structure ") +
       std::string(std::meta::display_string_of(duplicate.type)) + " (" +
-      duplicate_key_member_name(duplicate.first_member) + " and " +
-      duplicate_key_member_name(duplicate.second_member) +
+      simdjson::detail::member_path_name(duplicate.type, duplicate.first_path) + " and " +
+      simdjson::detail::member_path_name(duplicate.type, duplicate.second_path) +
       ") accept the same JSON key \"" + std::string(duplicate.key) +
       "\" (check rename, alias, rename_all and flatten, including inherited members and base classes)";
 }
@@ -1031,6 +1026,38 @@ consteval bool type_hooks_are_noexcept() {
   }
 }
 
+// A repeated accepted key among the fields selected by FieldNames, including
+// all the fields under a requested flatten member.
+template <typename T, constevalutil::fixed_string... FieldNames>
+consteval duplicate_accepted_key find_selected_duplicate_accepted_key() {
+  struct seen_key {
+    const char *key;
+    std::meta::info path;
+  };
+  std::vector<seen_key> seen;
+  for (std::meta::info path : cached_eligible_fields<T>) {
+    bool selected = false;
+    for (std::meta::info arg : std::meta::template_arguments_of(path)) {
+      std::meta::info step = std::meta::extract<std::meta::info>(arg);
+      if (std::meta::is_nonstatic_data_member(step)
+          && simdjson::detail::requested_json_key<FieldNames...>(step).found) {
+        selected = true;
+        break;
+      }
+    }
+    if (!selected) { continue; }
+    for (const char *key : accepted_keys_of(field_leaf(path))) {
+      for (const seen_key &previous : seen) {
+        if (std::string_view(previous.key) == std::string_view(key)) {
+          return {true, key, ^^T, previous.path, path};
+        }
+      }
+      seen.push_back({key, path});
+    }
+  }
+  return {false, nullptr, ^^T, std::meta::info{}, std::meta::info{}};
+}
+
 template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
 simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false);
 
@@ -1108,6 +1135,10 @@ simdjson_warn_unused simdjson_inline error_code extract_declared_members(Source 
 // keys, whichever one was requested.
 template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
 simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+  if constexpr (!All) {
+    constexpr duplicate_accepted_key duplicate = find_selected_duplicate_accepted_key<T, FieldNames...>();
+    static_assert(!duplicate.found, duplicate_accepted_key_message(duplicate));
+  }
   template for (constexpr auto base_path_type : cached_public_base_paths<T>) {
     auto &base_out = [:base_path_type:]::get(out);
     SIMDJSON_TRY((extract_declared_members<All, FieldNames...>(source, base_out)));
@@ -1253,6 +1284,8 @@ template <typename T, typename ValT>
 error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
   if constexpr (key_selector_reflection_detail::is_transparent<T>()) {
     constexpr auto mem = simdjson::detail::transparent_member(^^T);
+    static_assert(!std::meta::is_bit_field(mem),
+                  "simdjson::transparent requires a data member that is not a bit-field for deserialization");
     if constexpr (std::is_same_v<std::remove_cvref_t<ValT>, SIMDJSON_IMPLEMENTATION::ondemand::object>) {
       // We were handed an object: only a structure can be deserialized from it.
       if constexpr (user_defined_type<typename [: std::meta::type_of(mem) :]>) {

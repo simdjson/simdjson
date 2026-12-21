@@ -433,6 +433,25 @@ namespace builder_tests {
     TEST_SUCCEED();
   }
 
+  bool test_volatile_member() {
+    TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+    struct VolatileMember {
+      volatile int value;
+      int other;
+    };
+    VolatileMember v{};
+    v.value = 5;
+    v.other = 7;
+    std::string json;
+    ASSERT_SUCCESS(builder::to_json_string(v).get(json));
+    ASSERT_EQUAL(json, R"({"value":5,"other":7})");
+    ASSERT_SUCCESS((simdjson::extract_from<"value">(v).get(json)));
+    ASSERT_EQUAL(json, R"({"value":5})");
+#endif
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return test_empty_values() &&
            test_special_characters() &&
@@ -440,7 +459,8 @@ namespace builder_tests {
            test_nested_structures() &&
            test_issue2827_optional() &&
            test_size_bound() &&
-           test_issue2935_recursive_types();
+           test_issue2935_recursive_types() &&
+           test_volatile_member();
   }
 
 } // namespace builder_tests

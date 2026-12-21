@@ -402,14 +402,37 @@ consteval std::meta::info flattened_type(std::meta::info mem) {
   return type;
 }
 
+// The fully qualified name of a member_path<...>: the root type followed by
+// each base type or member step.
+consteval std::string member_path_name(std::meta::info type, std::meta::info path) {
+  std::string name = std::string(std::meta::display_string_of(type));
+  for (std::meta::info arg : std::meta::template_arguments_of(path)) {
+    std::meta::info step = std::meta::extract<std::meta::info>(arg);
+    name += "::";
+    if (std::meta::is_nonstatic_data_member(step)) {
+      if (std::meta::has_identifier(step)) {
+        name += std::meta::identifier_of(step);
+      } else {
+        name += std::meta::display_string_of(step);
+      }
+    } else {
+      name += std::meta::display_string_of(std::meta::dealias(std::meta::type_of(step)));
+    }
+  }
+  return name;
+}
+
 // Append the names accepted for the extractable members of `type` and its
 // public bases. Public bases first, in base-clause order and depth first, each
 // base type once; non-public bases are skipped and not marked visited, so a
 // public path to the same base type still contributes its members. A flattened
-// member starts its own hierarchy.
+// member starts its own hierarchy. The labels vector receives the qualified
+// member name of each key.
 consteval void append_extractable_names(std::meta::info type, bool deserializing,
                                         std::vector<std::string_view> &names,
-                                        std::vector<std::meta::info> &visited_bases) {
+                                        std::vector<std::string> &labels,
+                                        std::vector<std::meta::info> &visited_bases,
+                                        const std::string &owner) {
   for (std::meta::info base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
     if (!std::meta::is_public(base)) { continue; }
     std::meta::info base_type = std::meta::dealias(std::meta::type_of(base));
@@ -419,7 +442,9 @@ consteval void append_extractable_names(std::meta::info type, bool deserializing
     }
     if (already_visited) { continue; }
     visited_bases.push_back(base_type);
-    append_extractable_names(base_type, deserializing, names, visited_bases);
+    std::string base_owner = owner + "::";
+    base_owner += std::meta::display_string_of(base_type);
+    append_extractable_names(base_type, deserializing, names, labels, visited_bases, base_owner);
   }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!is_extractable_member(mem, deserializing)) { continue; }
@@ -429,29 +454,48 @@ consteval void append_extractable_names(std::meta::info type, bool deserializing
       for (std::string_view previous : member_names) { repeated = repeated || previous == name; }
       if (!repeated) { member_names.push_back(name); }
     }
+    std::string label = owner + "::";
+    if (std::meta::has_identifier(mem)) {
+      label += std::meta::identifier_of(mem);
+    } else {
+      label += std::meta::display_string_of(mem);
+    }
     if (has_annotation(mem, ^^flatten_tag)) {
       std::vector<std::string_view> flattened_names;
+      std::vector<std::string> flattened_labels;
       std::vector<std::meta::info> flattened_bases;
-      append_extractable_names(flattened_type(mem), deserializing, flattened_names, flattened_bases);
+      append_extractable_names(flattened_type(mem), deserializing, flattened_names, flattened_labels,
+                               flattened_bases, label);
       // A flattened member's own key selects all of its fields, so when it is
       // also the key of one of those fields it is one accepted request key.
       for (std::string_view name : member_names) {
         bool in_flattened = false;
         for (std::string_view nested : flattened_names) { in_flattened = in_flattened || nested == name; }
-        if (!in_flattened) { names.push_back(name); }
+        if (!in_flattened) { names.push_back(name); labels.push_back(label); }
       }
       names.insert(names.end(), flattened_names.begin(), flattened_names.end());
+      labels.insert(labels.end(), flattened_labels.begin(), flattened_labels.end());
     } else {
       names.insert(names.end(), member_names.begin(), member_names.end());
+      for (size_t i = 0; i < member_names.size(); ++i) { labels.push_back(label); }
     }
   }
 }
 
 // Append the JSON keys and aliases accepted for `type` and its public bases;
 // for a flattened member, its own name followed by those of its members.
-consteval void append_extractable_names(std::meta::info type, bool deserializing, std::vector<std::string_view> &names) {
+consteval void append_extractable_names(std::meta::info type, bool deserializing,
+                                        std::vector<std::string_view> &names,
+                                        std::vector<std::string> &labels) {
   std::vector<std::meta::info> visited_bases;
-  append_extractable_names(type, deserializing, names, visited_bases);
+  append_extractable_names(type, deserializing, names, labels, visited_bases,
+                           std::string(std::meta::display_string_of(type)));
+}
+
+consteval void append_extractable_names(std::meta::info type, bool deserializing,
+                                        std::vector<std::string_view> &names) {
+  std::vector<std::string> labels;
+  append_extractable_names(type, deserializing, names, labels);
 }
 
 // The single data member of a structure annotated with transparent: the only
@@ -476,6 +520,41 @@ consteval std::meta::info transparent_member(std::meta::info type) {
 #endif
   }
   return members[0];
+}
+
+// True when a bit-field that deserialization skips declares `name` as an
+// accepted key.
+consteval bool has_bit_field_key(std::meta::info type, std::string_view name,
+                                 std::vector<std::meta::info> &visited_bases) {
+  for (std::meta::info base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
+    if (!std::meta::is_public(base)) { continue; }
+    std::meta::info base_type = std::meta::dealias(std::meta::type_of(base));
+    bool already_visited = false;
+    for (std::meta::info visited : visited_bases) {
+      if (visited == base_type) { already_visited = true; break; }
+    }
+    if (already_visited) { continue; }
+    visited_bases.push_back(base_type);
+    if (has_bit_field_key(base_type, name, visited_bases)) { return true; }
+  }
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
+    if (!std::meta::is_public(mem) || has_annotation(mem, ^^skip_tag)
+        || has_annotation(mem, ^^skip_deserializing_tag)) { continue; }
+    if (std::meta::is_bit_field(mem)) {
+      for (std::string_view key : json_key_names(mem)) {
+        if (key == name) { return true; }
+      }
+    } else if (has_annotation(mem, ^^flatten_tag)) {
+      std::vector<std::meta::info> flattened_bases;
+      if (has_bit_field_key(flattened_type(mem), name, flattened_bases)) { return true; }
+    }
+  }
+  return false;
+}
+
+consteval bool has_bit_field_key(std::meta::info type, std::string_view name) {
+  std::vector<std::meta::info> visited_bases;
+  return has_bit_field_key(type, name, visited_bases);
 }
 
 // True when each of Requested is accepted by exactly one extractable member of
@@ -506,7 +585,8 @@ consteval std::string requested_json_keys_error_message(std::meta::info type, bo
       ? "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)"
       : "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)";
   std::vector<std::string_view> accepted;
-  append_extractable_names(type, deserializing, accepted);
+  std::vector<std::string> labels;
+  append_extractable_names(type, deserializing, accepted, labels);
   std::string_view requested[] = {Requested.view()...};
   for (std::string_view name : requested) {
     size_t matches = 0;
@@ -516,7 +596,22 @@ consteval std::string requested_json_keys_error_message(std::meta::info type, bo
     if (matches != 1) {
       message += ": key \"";
       message.append(name.data(), name.size());
-      message += matches == 0 ? "\" matches no member" : "\" matches more than one member";
+      if (matches == 0) {
+        message += "\" matches no member";
+        if (deserializing && has_bit_field_key(type, name)) {
+          message += " (bit-field members cannot be deserialized)";
+        }
+      } else {
+        message += "\" matches more than one member (";
+        bool first_candidate = true;
+        for (size_t i = 0; i < accepted.size(); ++i) {
+          if (accepted[i] != name) { continue; }
+          if (!first_candidate) { message += ", "; }
+          message += labels[i];
+          first_candidate = false;
+        }
+        message += ")";
+      }
       break;
     }
   }

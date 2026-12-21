@@ -9,6 +9,7 @@
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 #if SIMDJSON_STATIC_REFLECTION
 
+#include <array>
 #include <charconv>
 #include <cstring>
 #include <exception>
@@ -300,7 +301,7 @@ simdjson_really_inline bool should_serialize(const V &value) {
     using skip_if = typename [: skip_if_type :];
     return !skip_if::predicate(value);
   } else {
-    (void)value;
+    (void)&value;
     return true;
   }
 }
@@ -331,26 +332,13 @@ struct member_path {
   using get_result_t = std::conditional_t<
       leaf_is_bit_field,
       std::remove_cv_t<leaf_type>,
-      const std::remove_cvref_t<leaf_type> &>;
+      const std::remove_reference_t<leaf_type> &>;
   template <typename T>
   static simdjson_really_inline constexpr get_result_t get(const T &obj) noexcept {
     if constexpr (sizeof...(Rest) == 0) {
       return obj.[:First:];
     } else {
       return member_path<Rest...>::get(obj.[:First:]);
-    }
-  }
-  // False when a data member on the path (including the leaf) has a
-  // skip_serializing_if predicate that rejects its value.
-  template <typename T>
-  static simdjson_really_inline bool should_serialize(const T &obj) {
-    if constexpr (std::meta::is_nonstatic_data_member(First)) {
-      if (!annotation_detail::should_serialize<First>(obj.[:First:])) { return false; }
-    }
-    if constexpr (sizeof...(Rest) == 0) {
-      return true;
-    } else {
-      return member_path<Rest...>::should_serialize(obj.[:First:]);
     }
   }
 };
@@ -428,55 +416,45 @@ consteval std::vector<std::meta::info> serialization_fields() {
 struct duplicate_serialized_key {
   bool found;
   std::meta::info type;
-  std::meta::info first_member;
-  std::meta::info member;
+  std::string_view key;
+  std::meta::info first_path;
+  std::meta::info path;
 };
 
 // The first repeated primary JSON key among field paths (json_key_name;
-// aliases are not emitted). With skip_flatten_leaves, flatten group entries are
-// skipped: a flatten member's key is a request key, not an emitted key.
+// aliases are not emitted).
 consteval duplicate_serialized_key find_duplicate_serialized_key(
-    std::meta::info type, const std::vector<std::meta::info> &fields,
-    bool skip_flatten_leaves) {
+    std::meta::info type, const std::vector<std::meta::info> &fields) {
   struct seen_key {
     std::string_view key;
-    std::meta::info member;
+    std::meta::info path;
   };
   std::vector<seen_key> keys;
   for (std::meta::info path : fields) {
     std::meta::info leaf = std::meta::extract<std::meta::info>(
         std::meta::template_arguments_of(path).back());
-    if (skip_flatten_leaves &&
-        simdjson::detail::has_annotation(leaf, ^^simdjson::detail::flatten_tag)) {
-      continue;
-    }
     std::string_view key = simdjson::detail::json_key_name(leaf);
     for (const seen_key &previous : keys) {
-      if (previous.key == key) { return {true, type, previous.member, leaf}; }
+      if (previous.key == key) { return {true, type, key, previous.path, path}; }
     }
-    keys.push_back({key, leaf});
+    keys.push_back({key, path});
   }
-  return {false, type, std::meta::info{}, std::meta::info{}};
-}
-
-consteval std::string serialized_member_name(std::meta::info member) {
-  return std::string(std::meta::display_string_of(std::meta::parent_of(member))) + "::" +
-      std::string(std::meta::identifier_of(member));
+  return {false, type, std::string_view{}, std::meta::info{}, std::meta::info{}};
 }
 
 consteval std::string duplicate_serialized_key_message(const duplicate_serialized_key &duplicate) {
   if (!duplicate.found) { return {}; }
   return std::string("simdjson builder: duplicate JSON key \"") +
-      std::string(simdjson::detail::json_key_name(duplicate.member)) +
+      std::string(duplicate.key) +
       "\" in structure " + std::string(std::meta::display_string_of(duplicate.type)) +
-      " (" + serialized_member_name(duplicate.first_member) + " and " +
-      serialized_member_name(duplicate.member) + ")";
+      " (" + simdjson::detail::member_path_name(duplicate.type, duplicate.first_path) + " and " +
+      simdjson::detail::member_path_name(duplicate.type, duplicate.path) + ")";
 }
 
 template <class T>
 consteval bool serialized_keys_are_distinct() {
   constexpr duplicate_serialized_key duplicate =
-      find_duplicate_serialized_key(^^T, serialization_fields<T>(), false);
+      find_duplicate_serialized_key(^^T, serialization_fields<T>());
   static_assert(!duplicate.found, duplicate_serialized_key_message(duplicate));
   return true;
 }
@@ -490,6 +468,66 @@ consteval auto make_cached_serialization_fields() {
 // The serialized fields of T, computed once per type.
 template <class T>
 inline constexpr auto cached_serialization_fields = make_cached_serialization_fields<T>();
+
+// Each flatten member on the serialization paths, as a member_path ending at
+// that member.
+template <class Fields>
+consteval std::vector<std::meta::info> flatten_ancestor_paths(const Fields &fields) {
+  std::vector<std::meta::info> paths;
+  for (std::meta::info field : fields) {
+    std::vector<std::meta::info> steps = std::meta::template_arguments_of(field);
+    std::vector<std::meta::info> prefix;
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+      std::meta::info step = std::meta::extract<std::meta::info>(steps[i]);
+      prefix.push_back(std::meta::reflect_constant(step));
+      if (i + 1 < steps.size() && std::meta::is_nonstatic_data_member(step)) {
+        std::meta::info path = std::meta::substitute(^^member_path, prefix);
+        bool seen = false;
+        for (std::meta::info existing : paths) { seen = seen || existing == path; }
+        if (!seen) { paths.push_back(path); }
+      }
+    }
+  }
+  return paths;
+}
+
+template <class T>
+inline constexpr auto cached_flatten_ancestor_paths =
+    std::define_static_array(flatten_ancestor_paths(cached_serialization_fields<T>));
+
+template <class Fields>
+consteval std::vector<std::size_t> flatten_ancestor_indices(std::meta::info field, const Fields &paths) {
+  std::vector<std::size_t> indices;
+  std::vector<std::meta::info> steps = std::meta::template_arguments_of(field);
+  std::vector<std::meta::info> prefix;
+  for (std::size_t i = 0; i < steps.size(); ++i) {
+    std::meta::info step = std::meta::extract<std::meta::info>(steps[i]);
+    prefix.push_back(std::meta::reflect_constant(step));
+    if (i + 1 < steps.size() && std::meta::is_nonstatic_data_member(step)) {
+      std::meta::info path = std::meta::substitute(^^member_path, prefix);
+      for (std::size_t index = 0; index < paths.size(); ++index) {
+        if (paths[index] == path) { indices.push_back(index); break; }
+      }
+    }
+  }
+  return indices;
+}
+
+// Evaluate a flatten member's skip_serializing_if predicate once per group:
+// state 0 = unknown, 1 = serialize, 2 = skip.
+template <class T, std::meta::info FieldPath, std::size_t N>
+simdjson_really_inline bool flatten_ancestors_should_serialize(
+    const T &t, std::array<unsigned char, N> &state) {
+  template for (constexpr std::size_t index : std::define_static_array(
+      flatten_ancestor_indices(FieldPath, cached_flatten_ancestor_paths<T>))) {
+    using step = [: cached_flatten_ancestor_paths<T>[index] :];
+    if (state[index] == 0) {
+      state[index] = should_serialize<step::leaf>(step::get(t)) ? 1 : 2;
+    }
+    if (state[index] == 2) { return false; }
+  }
+  return true;
+}
 
 // Serialize a member value, through its with<Adapter> annotation when the
 // adapter provides a serialize function.
@@ -544,9 +582,11 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
   // through the writer's local pos. For arithmetic fields, the integer
   // write happens directly via write_uint on w.ptr+w.pos, so pos
   // never round-trips through memory.
+  std::array<unsigned char, cached_flatten_ancestor_paths<T>.size()> state{};
   template for (constexpr auto path : cached_serialization_fields<T>) {
     using field = [: path :];
-    if (field::should_serialize(t)) {
+    if (flatten_ancestors_should_serialize<T, path>(t, state) &&
+        should_serialize<field::leaf>(field::get(t))) {
       // Copy the key as whole 16-byte blocks from a zero-padded copy (one
       // load and one store); ensure() reserves the padded length, and the
       // unchecked writer has slack past its bound. Prior related work:
@@ -1082,7 +1122,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
-#if defined(__cpp_exceptions)
+#if SIMDJSON_EXCEPTIONS
     // resize_and_overwrite requires its callback not to throw. Catch a
     // predicate exception, let the resize finish with a valid empty string,
     // then rethrow it to the caller.
@@ -1110,7 +1150,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     s.resize(bound);
     s.resize(write(s.data()));
 #endif
-#if defined(__cpp_exceptions)
+#if SIMDJSON_EXCEPTIONS
     if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
@@ -1186,21 +1226,30 @@ consteval std::vector<std::meta::info> extract_entries() {
 }
 
 template <class T>
-consteval bool extract_keys_are_distinct() {
-  constexpr duplicate_serialized_key duplicate =
-      find_duplicate_serialized_key(^^T, extract_entries<T>(), true);
-  static_assert(!duplicate.found, duplicate_serialized_key_message(duplicate));
-  return true;
-}
-
-template <class T>
 consteval auto make_cached_extract_entries() {
-  (void)extract_keys_are_distinct<T>();
   return std::define_static_array(extract_entries<T>());
 }
 
 template <class T>
 inline constexpr auto cached_extract_entries = make_cached_extract_entries<T>();
+
+template <class T>
+inline constexpr auto cached_extract_flatten_ancestor_paths =
+    std::define_static_array(flatten_ancestor_paths(cached_extract_entries<T>));
+
+template <class T, std::meta::info FieldPath, std::size_t N>
+simdjson_really_inline bool extract_flatten_ancestors_should_serialize(
+    const T &t, std::array<unsigned char, N> &state) {
+  template for (constexpr std::size_t index : std::define_static_array(
+      flatten_ancestor_indices(FieldPath, cached_extract_flatten_ancestor_paths<T>))) {
+    using step = [: cached_extract_flatten_ancestor_paths<T>[index] :];
+    if (state[index] == 0) {
+      state[index] = should_serialize<step::leaf>(step::get(t)) ? 1 : 2;
+    }
+    if (state[index] == 2) { return false; }
+  }
+  return true;
+}
 
 // True when a data member on the path (a flatten ancestor) accepts one of
 // FieldNames; its key then requests all of the flatten member's nested fields.
@@ -1217,12 +1266,29 @@ consteval bool has_requested_flatten_ancestor(std::meta::info path) {
   return false;
 }
 
+// A repeated emitted key among the entries selected by FieldNames.
+template <class T, constevalutil::fixed_string... FieldNames>
+consteval duplicate_serialized_key extract_duplicate_key() {
+  std::vector<std::meta::info> selected;
+  for (std::meta::info path : extract_entries<T>()) {
+    std::meta::info leaf = std::meta::extract<std::meta::info>(
+        std::meta::template_arguments_of(path).back());
+    if (simdjson::detail::has_annotation(leaf, ^^simdjson::detail::flatten_tag)) { continue; }
+    if (simdjson::detail::requested_json_key<FieldNames...>(leaf).found ||
+        has_requested_flatten_ancestor<FieldNames...>(path)) {
+      selected.push_back(path);
+    }
+  }
+  return find_duplicate_serialized_key(^^T, selected);
+}
+
 // extract_from: write the "key":value pairs of the members of obj requested by
 // FieldNames, each preceded by a comma unless it is the first one. Requesting a
 // flattened member writes all of its members, as atom_fields does. Inherited
 // members come from public bases only, in the same base order as serialization.
 template <constevalutil::fixed_string... FieldNames, class T>
 simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first) {
+  std::array<unsigned char, cached_extract_flatten_ancestor_paths<T>.size()> state{};
   template for (constexpr auto path : cached_extract_entries<T>) {
     using field = [: path :];
     constexpr std::meta::info leaf = field::leaf;
@@ -1232,7 +1298,8 @@ simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first)
       // key of a flatten member selects all of its nested fields.
       constexpr bool requested = simdjson::detail::requested_json_key<FieldNames...>(leaf).found;
       if constexpr (requested || has_requested_flatten_ancestor<FieldNames...>(path)) {
-        if (field::should_serialize(obj)) {
+        if (extract_flatten_ancestors_should_serialize<T, path>(obj, state) &&
+            should_serialize<leaf>(field::get(obj))) {
           using key = atom_key<leaf>;
           if (!w.ensure(key::rest_padded_len)) { return; }
           if (first) {
@@ -1254,6 +1321,8 @@ simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first)
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
+  constexpr auto duplicate = annotation_detail::extract_duplicate_key<T, FieldNames...>();
+  static_assert(!duplicate.found, annotation_detail::duplicate_serialized_key_message(duplicate));
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
                 simdjson::detail::requested_json_keys_error_message<FieldNames...>(^^T, false));
   writer w(b);

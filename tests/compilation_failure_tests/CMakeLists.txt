@@ -153,16 +153,16 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   add_dual_compile_test(extract_into_unknown_field)
   set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "extract_into: a requested field name does not match")
+    "extract_into: a requested field name does not match exactly one member of T \\(after rename, alias and skip\\): key \"modle\" matches no member")
   add_dual_compile_test(extract_from_unknown_field)
   set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "extract_from: a requested field name does not match")
+    "extract_from: a requested field name does not match exactly one member of T \\(after rename, alias and skip\\): key \"modle\" matches no member")
   # A skipped member cannot be requested, even under its own name.
   add_dual_compile_test(extract_skipped_field)
   set_property(TEST extract_skipped_field_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_skipped_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
-    "extract_(into|from): a requested field name does not match")
+    "extract_(into|from): a requested field name does not match exactly one member of T \\(after rename, alias and skip\\): key \"secret\" matches no member")
   # extract_into is noexcept: a with<Adapter> deserialize function that may
   # throw must fail to compile.
   add_dual_compile_test(extract_into_throwing_adapter)
@@ -205,14 +205,56 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST annotation_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST annotation_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "transparent requires a structure without base classes|transparent_requires_no_base_classes")
-  # extract_from and extract_into reject the same transparent structure.
-  add_dual_compile_test(extract_transparent_base)
-  set_property(TEST extract_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
-  set_property(TEST extract_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+  add_dual_compile_test(reflection_transparent_base_deserialize)
+  set_property(TEST reflection_transparent_base_deserialize_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_transparent_base_deserialize_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "transparent requires a structure without base classes|transparent_requires_no_base_classes")
+  # extract_from and extract_into reject the same transparent structure.
+  add_dual_compile_test(extract_from_transparent_base)
+  set_property(TEST extract_from_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_from_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires a structure without base classes|transparent_requires_no_base_classes")
+  add_dual_compile_test(extract_into_transparent_base)
+  set_property(TEST extract_into_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires a structure without base classes|transparent_requires_no_base_classes")
+  # A transparent bit-field serializes but cannot be deserialized.
+  add_dual_compile_test(annotation_transparent_bit_field)
+  set_property(TEST annotation_transparent_bit_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_transparent_bit_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires a data member that is not a bit-field for deserialization")
+  add_dual_compile_test(extract_into_bit_field)
+  set_property(TEST extract_into_bit_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_bit_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "key \"value\" matches no member \\(bit-field members cannot be deserialized\\)")
   # An alias of an inherited member can collide with a derived member's key.
   add_dual_compile_test(reflection_inherited_alias_collision)
   set_property(TEST reflection_inherited_alias_collision_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST reflection_inherited_alias_collision_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "accept the same JSON key \"y\"")
+  # A requested field name that matches more than one member names them.
+  add_dual_compile_test(extract_into_ambiguous_key)
+  set_property(TEST extract_into_ambiguous_key_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_ambiguous_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "key \"x\" matches more than one member \\(derived::left::x, derived::right::x\\)")
+  # extract_from rejects a repeated emitted key among the requested members.
+  add_dual_compile_test(reflection_inherited_duplicate_key_extract)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "duplicate JSON key \"x\"")
+  # Requesting a flatten member selects its fields, including duplicate keys.
+  add_dual_compile_test(reflection_flatten_extract_into_duplicate)
+  set_property(TEST reflection_flatten_extract_into_duplicate_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_flatten_extract_into_duplicate_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "accept the same JSON key \"x\"")
+  # A derived member hiding an inherited member collides during deserialization.
+  add_dual_compile_test(reflection_inherited_duplicate_key_shadow)
+  set_property(TEST reflection_inherited_duplicate_key_shadow_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_shadow_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "accept the same JSON key \"x\"")
+  # A derived member colliding with a flattened inherited key.
+  add_dual_compile_test(reflection_flatten_inherited_duplicate_key)
+  set_property(TEST reflection_flatten_inherited_duplicate_key_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_flatten_inherited_duplicate_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "duplicate JSON key \"x\"")
 endif()
