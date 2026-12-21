@@ -634,7 +634,7 @@ template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
-                "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
+                simdjson::detail::requested_json_keys_error_message<FieldNames...>(^^T, true));
 
   return key_selector_reflection_detail::extract_members<false, FieldNames...>(*this, out);
 }

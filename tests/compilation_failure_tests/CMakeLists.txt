@@ -188,9 +188,9 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure serialized")
-  # A derived member that hides an inherited member collides on the JSON key in
-  # both directions; each direction has its own test so the expected diagnostic
-  # cannot satisfy the other.
+  # A derived member that hides an inherited member collides during
+  # serialization; two bases with the same key collide during deserialization.
+  # Separate tests keep the two diagnostics independent.
   add_dual_compile_test(reflection_inherited_duplicate_key)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
@@ -204,6 +204,11 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   add_dual_compile_test(annotation_transparent_base)
   set_property(TEST annotation_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST annotation_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires a structure without base classes|transparent_requires_no_base_classes")
+  # extract_from and extract_into reject the same transparent structure.
+  add_dual_compile_test(extract_transparent_base)
+  set_property(TEST extract_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "transparent requires a structure without base classes|transparent_requires_no_base_classes")
   # An alias of an inherited member can collide with a derived member's key.
   add_dual_compile_test(reflection_inherited_alias_collision)

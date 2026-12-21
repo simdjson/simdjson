@@ -1,5 +1,6 @@
 #include "simdjson.h"
 #include "test_builder.h"
+#include <memory>
 #include <string>
 #include <optional>
 #include <vector>
@@ -164,6 +165,18 @@ struct UserPage {
   [[= simdjson::flatten]] Trace trace{};
 };
 
+struct CollidingFlattenInner {
+  int inner = 0;
+  int other = 0;
+};
+struct CollidingFlattenOuter {
+  [[= simdjson::flatten]] CollidingFlattenInner inner{};
+};
+
+struct AliasSameAsPrimary {
+  [[= simdjson::alias<"x">]] int x = 0;
+};
+
 struct [[= simdjson::deny_unknown_fields]] StrictPage {
   int id = 0;
   [[= simdjson::flatten]] Pagination page{};
@@ -215,6 +228,10 @@ struct [[= simdjson::transparent]] YesNo {
   [[= simdjson::with<yes_no>]] bool value = false;
 };
 
+struct [[= simdjson::transparent]] TransparentNode {
+  std::unique_ptr<TransparentNode> next{};
+};
+
 #if SIMDJSON_EXCEPTIONS
 struct throwing_adapter {
   static void serialize(simdjson::builder::string_builder &, const int &) {
@@ -235,6 +252,10 @@ bool explode_if_one(int v) {
 // an exception from the skip_serializing_if predicate must reach the caller.
 struct WithThrowingPredicate {
   [[= simdjson::with<yes_no>]] bool enabled = false;
+  [[= simdjson::skip_serializing_if<explode_if_one>]] int value = 1;
+};
+
+struct BoundedThrowingPredicate {
   [[= simdjson::skip_serializing_if<explode_if_one>]] int value = 1;
 };
 #endif // SIMDJSON_EXCEPTIONS
@@ -920,16 +941,63 @@ bool throwing_skip_serializing_if_test() {
 #if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS
   static_assert(!simdjson::builder::bound_detail::is_bounded_v<WithThrowingPredicate>,
                 "the checked string_builder path must be used");
-  WithThrowingPredicate t;
-  bool caught = false;
-  try {
-    std::string out;
-    simdjson::error_code error = simdjson::to_json(t).get(out);
-    (void)error;
-  } catch (const std::runtime_error &) {
-    caught = true;
-  }
-  ASSERT_TRUE(caught);
+  static_assert(simdjson::builder::bound_detail::is_bounded_v<BoundedThrowingPredicate>,
+                "the bounded path must be used");
+  auto catches_runtime_error = [](const auto &value) {
+    bool caught = false;
+    try {
+      std::string out;
+      simdjson::error_code error = simdjson::to_json(value).get(out);
+      (void)error;
+    } catch (const std::runtime_error &) {
+      caught = true;
+    }
+    return caught;
+  };
+  WithThrowingPredicate checked;
+  ASSERT_TRUE(catches_runtime_error(checked));
+  BoundedThrowingPredicate bounded;
+  ASSERT_TRUE(catches_runtime_error(bounded));
+#endif
+  TEST_SUCCEED();
+}
+
+bool transparent_recursive_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  TransparentNode node{};
+  node.next = std::make_unique<TransparentNode>();
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(node).get(out));
+  ASSERT_EQUAL(out, "null");
+  TransparentNode parsed{};
+  ASSERT_SUCCESS(parse_as("null", parsed));
+  ASSERT_TRUE(parsed.next == nullptr);
+#endif
+  TEST_SUCCEED();
+}
+
+bool flatten_member_name_collision_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  CollidingFlattenOuter original;
+  original.inner.inner = 1;
+  original.inner.other = 2;
+  std::string out;
+  ASSERT_SUCCESS((simdjson::extract_from<"inner">(original).get(out)));
+  ASSERT_EQUAL(out, R"({"inner":1,"other":2})");
+  CollidingFlattenOuter parsed{};
+  ASSERT_SUCCESS((extract_as<"inner">(R"({"inner":1,"other":2})", parsed)));
+  ASSERT_EQUAL(parsed.inner.inner, 1);
+  ASSERT_EQUAL(parsed.inner.other, 2);
+
+  AliasSameAsPrimary alias_same{};
+  alias_same.x = 3;
+  ASSERT_SUCCESS((simdjson::extract_from<"x">(alias_same).get(out)));
+  ASSERT_EQUAL(out, R"({"x":3})");
+  AliasSameAsPrimary alias_parsed{};
+  ASSERT_SUCCESS((extract_as<"x">(R"({"x":3})", alias_parsed)));
+  ASSERT_EQUAL(alias_parsed.x, 3);
 #endif
   TEST_SUCCEED();
 }
@@ -967,7 +1035,9 @@ bool run_all() {
       && deny_unknown_fields_roundtrip_test()
       && transparent_adapter_test()
       && throwing_adapter_test()
-      && throwing_skip_serializing_if_test();
+      && throwing_skip_serializing_if_test()
+      && transparent_recursive_test()
+      && flatten_member_name_collision_test();
 }
 
 } // namespace annotation_tests

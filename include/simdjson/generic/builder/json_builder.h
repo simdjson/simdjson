@@ -11,6 +11,7 @@
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -227,44 +228,52 @@ inline constexpr auto cached_data_members = std::define_static_array(
     std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
 
 template <class Target, class T, class... Visiting>
-consteval bool members_reach();
+consteval bool members_reach(std::vector<std::meta::info> &visited_bases);
 
 // Whether a value of type T may hold a value of type Target, directly or
 // through optionals, smart pointers, containers and members. Visiting lists
 // the structures being searched, so that the search terminates.
 template <class Target, class T, class... Visiting>
-consteval bool reaches() {
+consteval bool reaches(std::vector<std::meta::info> &visited_bases) {
   if constexpr (std::is_same_v<T, Target>) {
     return true;
   } else if constexpr ((std::is_same_v<T, Visiting> || ...) || require_custom_serialization<T> ||
                        std::is_same_v<T, std::string> || std::is_same_v<T, std::string_view>) {
     return false;
   } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return reaches<Target, std::remove_cvref_t<decltype(*std::declval<const T &>())>, Visiting...>();
+    return reaches<Target, std::remove_cvref_t<decltype(*std::declval<const T &>())>, Visiting...>(visited_bases);
   } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return reaches<Target, std::remove_cvref_t<typename T::mapped_type>, Visiting...>();
+    return reaches<Target, std::remove_cvref_t<typename T::mapped_type>, Visiting...>(visited_bases);
   } else if constexpr (concepts::container_but_not_string<T> || concepts::appendable_containers<T>) {
-    return reaches<Target, std::remove_cvref_t<std::ranges::range_value_t<T>>, Visiting...>();
+    return reaches<Target, std::remove_cvref_t<std::ranges::range_value_t<T>>, Visiting...>(visited_bases);
   } else if constexpr (std::is_class_v<T>) {
-    return members_reach<Target, T, Visiting...>();
+    return members_reach<Target, T, Visiting...>(visited_bases);
   } else {
     return false;
   }
 }
 
 template <class Target, class T, class... Visiting>
-consteval bool members_reach() {
+consteval bool members_reach(std::vector<std::meta::info> &visited_bases) {
   bool found = false;
   template for (constexpr auto base : std::define_static_array(
       std::meta::bases_of(^^T, std::meta::access_context::unchecked()))) {
     if constexpr (std::meta::is_public(base)) {
-      using base_type = typename [: std::meta::type_of(base) :];
-      found = found || reaches<Target, std::remove_cvref_t<base_type>, T, Visiting...>();
+      constexpr std::meta::info base_key = std::meta::dealias(std::meta::type_of(base));
+      bool already_visited = false;
+      for (std::meta::info visited : visited_bases) {
+        if (visited == base_key) { already_visited = true; break; }
+      }
+      if (!already_visited) {
+        visited_bases.push_back(base_key);
+        using base_type = typename [: base_key :];
+        found = found || reaches<Target, std::remove_cvref_t<base_type>, T, Visiting...>(visited_bases);
+      }
     }
   };
   template for (constexpr auto dm : cached_data_members<T>) {
     if constexpr (is_serialized_member(dm)) {
-      found = found || reaches<Target, std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
+      found = found || reaches<Target, std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>(visited_bases);
     }
   };
   return found;
@@ -275,7 +284,8 @@ consteval bool members_reach() {
 // recurses at runtime, which simdjson_really_inline functions cannot do.
 template <class T>
 consteval bool is_recursive() {
-  return members_reach<T, T>();
+  std::vector<std::meta::info> visited_bases;
+  return members_reach<T, T>(visited_bases);
 }
 
 template <class T>
@@ -303,13 +313,10 @@ constexpr bool flattenable_type =
     !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
     !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
 
-// A field is a data member reached from T through a chain of base specifiers
-// and members: usually a direct member of T (a path of length one), a member
-// inherited from a base, or a member of a member annotated with flatten. A
-// field is identified by the type member_path<step, ..., leaf>, where a step is
-// a base specifier or a data member. Splicing a base specifier yields the base
-// subobject, so get() chains through bases unchanged. Serialization traverses
-// public bases only; non-public bases are skipped.
+// A field is a data member reached through base specifiers and members (a base,
+// a flatten member, or the leaf). Splicing a step yields the subobject, so
+// get() chains through the path unchanged. Serialization traverses public bases
+// only; non-public bases are skipped.
 template <std::meta::info First, std::meta::info... Rest>
 struct member_path {
   // The data member holding the value; its annotations drive serialization.
@@ -333,7 +340,7 @@ struct member_path {
       return member_path<Rest...>::get(obj.[:First:]);
     }
   }
-  // False when a flattened member on the path or the leaf has a
+  // False when a data member on the path (including the leaf) has a
   // skip_serializing_if predicate that rejects its value.
   template <typename T>
   static simdjson_really_inline bool should_serialize(const T &obj) {
@@ -360,13 +367,9 @@ consteval std::meta::info flatten_member_type() {
   return flattened;
 }
 
-// Collect the serialization fields of T in the order atom_fields writes them:
-// bases first, in base-clause order and depth first, then the type's own data
-// members in declaration order. A base type is visited once (first occurrence
-// wins), covering virtual and non-virtual diamonds; for a non-virtual diamond
-// the other base subobject is not part of the JSON. A member annotated with
-// flatten contributes its own fields in its place, and starts its own base
-// traversal because it is a separate object.
+// Collect fields in atom_fields order: public bases first in base-clause DFS
+// (each base type once; first occurrence wins), then own members. flatten
+// expands in place and starts its own base traversal.
 template <class T>
 consteval void append_serialization_fields(std::vector<std::meta::info> &prefix,
                                            std::vector<std::meta::info> &visited_bases,
@@ -374,7 +377,7 @@ consteval void append_serialization_fields(std::vector<std::meta::info> &prefix,
   template for (constexpr auto base : std::define_static_array(
       std::meta::bases_of(^^T, std::meta::access_context::unchecked()))) {
     if constexpr (std::meta::is_public(base)) {
-      using base_type = typename [: std::meta::type_of(base) :];
+      using base_type = typename [: std::meta::dealias(std::meta::type_of(base)) :];
       constexpr std::meta::info base_key = std::meta::dealias(std::meta::type_of(base));
       bool already_visited = false;
       for (std::meta::info visited : visited_bases) {
@@ -404,8 +407,8 @@ consteval void append_serialization_fields(std::vector<std::meta::info> &prefix,
 }
 
 // The fields serialized for T, in output order. A transparent root serializes
-// only its single member (see atom_object), not its bases, and a transparent
-// annotation on a base type is not applied while traversing bases.
+// only its single member (see atom_object); a transparent annotation on a base
+// type is not applied while traversing bases.
 template <class T>
 consteval std::vector<std::meta::info> serialization_fields() {
   std::vector<std::meta::info> fields;
@@ -425,17 +428,21 @@ consteval std::vector<std::meta::info> serialization_fields() {
 struct duplicate_serialized_key {
   bool found;
   std::meta::info type;
+  std::meta::info first_member;
   std::meta::info member;
 };
 
-// The first pair of field paths that emit the same primary JSON key
-// (json_key_name; aliases are not emitted). flatten group entries are skipped
-// when skip_flatten_leaves is true: a flatten member's key is a request key,
-// not an emitted key.
+// The first repeated primary JSON key among field paths (json_key_name;
+// aliases are not emitted). With skip_flatten_leaves, flatten group entries are
+// skipped: a flatten member's key is a request key, not an emitted key.
 consteval duplicate_serialized_key find_duplicate_serialized_key(
     std::meta::info type, const std::vector<std::meta::info> &fields,
     bool skip_flatten_leaves) {
-  std::vector<std::string_view> keys;
+  struct seen_key {
+    std::string_view key;
+    std::meta::info member;
+  };
+  std::vector<seen_key> keys;
   for (std::meta::info path : fields) {
     std::meta::info leaf = std::meta::extract<std::meta::info>(
         std::meta::template_arguments_of(path).back());
@@ -444,19 +451,26 @@ consteval duplicate_serialized_key find_duplicate_serialized_key(
       continue;
     }
     std::string_view key = simdjson::detail::json_key_name(leaf);
-    for (std::string_view previous : keys) {
-      if (previous == key) { return {true, type, leaf}; }
+    for (const seen_key &previous : keys) {
+      if (previous.key == key) { return {true, type, previous.member, leaf}; }
     }
-    keys.push_back(key);
+    keys.push_back({key, leaf});
   }
-  return {false, type, std::meta::info{}};
+  return {false, type, std::meta::info{}, std::meta::info{}};
+}
+
+consteval std::string serialized_member_name(std::meta::info member) {
+  return std::string(std::meta::display_string_of(std::meta::parent_of(member))) + "::" +
+      std::string(std::meta::identifier_of(member));
 }
 
 consteval std::string duplicate_serialized_key_message(const duplicate_serialized_key &duplicate) {
   if (!duplicate.found) { return {}; }
   return std::string("simdjson builder: duplicate JSON key \"") +
       std::string(simdjson::detail::json_key_name(duplicate.member)) +
-      "\" in structure " + std::string(std::meta::display_string_of(duplicate.type));
+      "\" in structure " + std::string(std::meta::display_string_of(duplicate.type)) +
+      " (" + serialized_member_name(duplicate.first_member) + " and " +
+      serialized_member_name(duplicate.member) + ")";
 }
 
 template <class T>
@@ -871,6 +885,9 @@ consteval size_t enum_bound() {
 template <class T>
 simdjson_really_inline size_t size_bound(const T &t) noexcept;
 
+template <class T>
+size_t size_bound_outlined(const T &t) noexcept;
+
 // Bound for the "key":value pairs of a structure, commas included.
 template <class T>
 simdjson_really_inline size_t fields_bound(const T &t) noexcept {
@@ -931,13 +948,23 @@ simdjson_really_inline size_t size_bound([[maybe_unused]] const T &t) noexcept {
     }
   } else if constexpr (simdjson::detail::has_annotation(^^T, ^^simdjson::detail::transparent_tag)) {
     constexpr auto dm = simdjson::detail::transparent_member(^^T);
-    return size_bound(t.[:dm:]);
+    if constexpr (annotation_detail::is_recursive_v<T>) {
+      // Break the cycle of simdjson_really_inline calls.
+      return size_bound_outlined(t.[:dm:]);
+    } else {
+      return size_bound(t.[:dm:]);
+    }
   } else if constexpr (annotation_detail::is_recursive_v<T>) {
     // Break the cycle of simdjson_really_inline calls.
     return 2 + fields_bound_outlined(t);
   } else {
     return 2 + fields_bound(t);
   }
+}
+
+template <class T>
+size_t size_bound_outlined(const T &t) noexcept {
+  return size_bound(t);
 }
 
 } // namespace bound_detail
@@ -1055,16 +1082,36 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if defined(__cpp_exceptions)
+    // resize_and_overwrite requires its callback not to throw. Catch a
+    // predicate exception, let the resize finish with a valid empty string,
+    // then rethrow it to the caller.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if defined(__cpp_exceptions)
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -1089,10 +1136,9 @@ string_builder& operator<<(string_builder& b, const Z& z) {
 
 namespace annotation_detail {
 
-// Collect the fields extract_from can request from T: public bases first, then
-// the type's own extractable members, in the same order and with the same base
-// deduplication as serialization. A member annotated with flatten contributes a
-// group entry for its own key followed by its nested fields in place.
+// Collect the fields extract_from can request from T: same base traversal as
+// serialization. A flatten member contributes a request entry for its own key
+// followed by its nested fields in place.
 template <class T>
 consteval void append_extract_entries(std::vector<std::meta::info> &prefix,
                                       std::vector<std::meta::info> &visited_bases,
@@ -1100,7 +1146,7 @@ consteval void append_extract_entries(std::vector<std::meta::info> &prefix,
   template for (constexpr auto base : std::define_static_array(
       std::meta::bases_of(^^T, std::meta::access_context::unchecked()))) {
     if constexpr (std::meta::is_public(base)) {
-      using base_type = typename [: std::meta::type_of(base) :];
+      using base_type = typename [: std::meta::dealias(std::meta::type_of(base)) :];
       constexpr std::meta::info base_key = std::meta::dealias(std::meta::type_of(base));
       bool already_visited = false;
       for (std::meta::info visited : visited_bases) {
@@ -1156,8 +1202,8 @@ consteval auto make_cached_extract_entries() {
 template <class T>
 inline constexpr auto cached_extract_entries = make_cached_extract_entries<T>();
 
-// True when a flatten member enclosing the path accepts one of FieldNames; its
-// key then requests all of the flatten member's nested fields.
+// True when a data member on the path (a flatten ancestor) accepts one of
+// FieldNames; its key then requests all of the flatten member's nested fields.
 template <constevalutil::fixed_string... FieldNames>
 consteval bool has_requested_flatten_ancestor(std::meta::info path) {
   std::vector<std::meta::info> steps = std::meta::template_arguments_of(path);
@@ -1174,7 +1220,7 @@ consteval bool has_requested_flatten_ancestor(std::meta::info path) {
 // extract_from: write the "key":value pairs of the members of obj requested by
 // FieldNames, each preceded by a comma unless it is the first one. Requesting a
 // flattened member writes all of its members, as atom_fields does. Inherited
-// members come from public bases only, in the serialization order.
+// members come from public bases only, in the same base order as serialization.
 template <constevalutil::fixed_string... FieldNames, class T>
 simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first) {
   template for (constexpr auto path : cached_extract_entries<T>) {
@@ -1209,7 +1255,7 @@ template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
-                "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
+                simdjson::detail::requested_json_keys_error_message<FieldNames...>(^^T, false));
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';

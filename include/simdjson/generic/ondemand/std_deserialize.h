@@ -449,10 +449,11 @@ constexpr bool user_defined_type = (std::is_class_v<T>
 // deserialize_struct_scan and keys_fit_selector below).
 namespace key_selector_reflection_detail {
 
-// A member participates if it is public, non-const, and not annotated with skip
-// or skip_deserializing.
+// A member participates if it is public, non-const, not a bit-field (a
+// bit-field cannot bind to a reference), and not annotated with skip or
+// skip_deserializing.
 consteval bool is_eligible_member(std::meta::info mem) {
-  return !std::meta::is_const(mem) && std::meta::is_public(mem)
+  return !std::meta::is_const(mem) && !std::meta::is_bit_field(mem) && std::meta::is_public(mem)
       && !simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_tag)
       && !simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_deserializing_tag);
 }
@@ -501,14 +502,12 @@ template <typename T>
 constexpr bool flattenable_type = user_defined_type<T> && !concepts::string_view_keyed_map<T>
     && !concepts::container_but_not_string<T> && !concepts::smart_pointer<T>;
 
-// Collect the fields in C++ construction order: public bases first, in
-// base-clause order and depth first, then the type's own data members in
-// declaration order. A base type is visited once (first occurrence wins), which
-// covers virtual and non-virtual diamonds; for a non-virtual diamond the second
-// base subobject of the repeated base type is not part of the JSON. Non-public
-// bases are skipped and not marked visited, so a public path to the same base
-// type still contributes its members. Each flattened member starts its own
-// hierarchy: it is a separate object, not a base subobject.
+// Collect the fields: public bases first, in base-clause order and depth first,
+// then the type's own data members in declaration order. A base type is visited
+// once (first occurrence wins, so a non-virtual diamond uses the first path);
+// non-public bases are skipped and not marked visited, so a public path to the
+// same base type still contributes its members. Each flattened member starts
+// its own hierarchy: it is a separate object, not a base subobject.
 consteval void append_eligible_fields(std::meta::info type, std::vector<std::meta::info> &prefix,
                                       std::vector<std::meta::info> &fields,
                                       std::vector<std::meta::info> &visited_bases) {
@@ -522,7 +521,7 @@ consteval void append_eligible_fields(std::meta::info type, std::vector<std::met
     if (already_visited) { continue; }
     visited_bases.push_back(base_type);
     prefix.push_back(std::meta::reflect_constant(base));
-    append_eligible_fields(std::meta::type_of(base), prefix, fields, visited_bases);
+    append_eligible_fields(base_type, prefix, fields, visited_bases);
     prefix.pop_back();
   }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
@@ -546,9 +545,9 @@ consteval void append_eligible_fields(std::meta::info type, std::vector<std::met
   }
 }
 
-// The fields of `type` that participate in deserialization, in C++ construction
-// order (the fields of a flattened member take its place). A field's position
-// in this list is its "field index" below.
+// The fields of `type` that participate in deserialization, in the order of
+// append_eligible_fields (the fields of a flattened member take its place). A
+// field's position in this list is its "field index" below.
 consteval std::vector<std::meta::info> eligible_fields(std::meta::info type) {
   std::vector<std::meta::info> prefix;
   std::vector<std::meta::info> fields;
@@ -557,10 +556,9 @@ consteval std::vector<std::meta::info> eligible_fields(std::meta::info type) {
   return fields;
 }
 
-// Append the type base_path<base1, ..., baseN> for every public base subobject
-// of `type`, in traversal order (a base after its own bases so that its members
-// follow the fields it inherits), each base type once, with the same order and
-// deduplication as append_eligible_fields.
+// Append a base_path per public base subobject of `type`, in the same order and
+// with the same deduplication as append_eligible_fields (a base after its own
+// bases so that its members follow the fields it inherits).
 consteval void append_public_base_paths(std::meta::info type, std::vector<std::meta::info> &prefix,
                                         std::vector<std::meta::info> &paths,
                                         std::vector<std::meta::info> &visited_bases) {
@@ -574,7 +572,7 @@ consteval void append_public_base_paths(std::meta::info type, std::vector<std::m
     if (already_visited) { continue; }
     visited_bases.push_back(base_type);
     prefix.push_back(std::meta::reflect_constant(base));
-    append_public_base_paths(std::meta::type_of(base), prefix, paths, visited_bases);
+    append_public_base_paths(base_type, prefix, paths, visited_bases);
     paths.push_back(std::meta::substitute(^^base_path, prefix));
     prefix.pop_back();
   }
@@ -666,10 +664,10 @@ template <typename T>
 inline constexpr bool type_has_public_base_v = type_has_public_base<T>();
 
 // True when T, a public base, or a data member of either carries an annotation.
-// Without annotations in the public hierarchy the keys are the C++ identifiers:
-// made only of characters that JSON does not escape and with no aliases, so the
-// key checks below can take their fast path. Flatten implies an annotation on
-// the flattened member, so the flattened type need not be inspected separately.
+// Without annotations in the public hierarchy the keys are the C++ identifiers,
+// made only of characters that JSON does not escape and with no aliases.
+// Flatten implies an annotation on the flattened member, so the flattened type
+// need not be inspected separately. Uniqueness still needs type_has_public_base.
 consteval bool type_or_public_bases_have_annotations(std::meta::info type,
                                                      std::vector<std::meta::info> &visited_bases) {
   if (!std::meta::annotations_of(type).empty()) { return true; }
@@ -682,7 +680,7 @@ consteval bool type_or_public_bases_have_annotations(std::meta::info type,
     }
     if (already_visited) { continue; }
     visited_bases.push_back(base_type);
-    if (type_or_public_bases_have_annotations(std::meta::type_of(base), visited_bases)) { return true; }
+    if (type_or_public_bases_have_annotations(base_type, visited_bases)) { return true; }
   }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!std::meta::annotations_of(mem).empty()) { return true; }
@@ -739,12 +737,17 @@ consteval duplicate_accepted_key duplicate_accepted_key_of() {
   return find_duplicate_accepted_key(^^T, eligible_fields(^^T));
 }
 
+consteval std::string duplicate_key_member_name(std::meta::info member) {
+  return std::string(std::meta::display_string_of(std::meta::parent_of(member))) + "::" +
+      std::string(std::meta::identifier_of(member));
+}
+
 consteval std::string duplicate_accepted_key_message(const duplicate_accepted_key &duplicate) {
   if (!duplicate.found) { return {}; }
   return std::string("two members of structure ") +
       std::string(std::meta::display_string_of(duplicate.type)) + " (" +
-      std::string(std::meta::display_string_of(duplicate.first_member)) + " and " +
-      std::string(std::meta::display_string_of(duplicate.second_member)) +
+      duplicate_key_member_name(duplicate.first_member) + " and " +
+      duplicate_key_member_name(duplicate.second_member) +
       ") accept the same JSON key \"" + std::string(duplicate.key) +
       "\" (check rename, alias, rename_all and flatten, including inherited members and base classes)";
 }
@@ -1137,13 +1140,12 @@ simdjson_warn_unused error_code deserialize_struct_ordered(
   return SUCCESS;
 }
 
-// Appends the JSON keys that serialization writes for members of `type` that
+// Append the JSON keys that serialization writes for members of `type` that
 // deserialization cannot assign (const or non-public members, directly or
 // through flatten). `all` is true inside a flattened member that is itself
-// unassignable. Public bases are visited once by type, as in serialization's
-// traversal; non-public bases are neither serialized nor deserialized, so their
-// keys are unknown keys. Keys of skip_deserializing members are not included:
-// they are unknown keys, as documented.
+// unassignable. Same base traversal as serialization; non-public bases are
+// skipped, so their keys are unknown. Keys of skip_deserializing members are
+// not included: they are unknown keys, as documented.
 consteval void append_unassignable_keys(std::meta::info type, bool all, std::vector<const char *> &keys,
                                         std::vector<std::meta::info> &visited_bases) {
   for (std::meta::info base : std::meta::bases_of(type, std::meta::access_context::unchecked())) {
@@ -1155,7 +1157,7 @@ consteval void append_unassignable_keys(std::meta::info type, bool all, std::vec
     }
     if (already_visited) { continue; }
     visited_bases.push_back(base_type);
-    append_unassignable_keys(std::meta::type_of(base), all, keys, visited_bases);
+    append_unassignable_keys(base_type, all, keys, visited_bases);
   }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_tag)

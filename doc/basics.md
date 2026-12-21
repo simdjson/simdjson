@@ -1641,7 +1641,11 @@ before the derived members, in base-clause order and depth first. A base type
 is visited once: with a diamond its members are read through the first public
 path, and in a non-virtual diamond the second base subobject is not read from
 the JSON (it keeps its current value, the default for a fresh object).
-Non-public bases are not deserialized.
+Non-public bases are not deserialized. Non-public and const members of public
+bases are serialized but not deserialized; `deny_unknown_fields` accepts their
+keys. Bit-field members are serialized but not deserialized. `rename_all` on a
+base applies to that base's members, and `deny_unknown_fields` applies only to
+the annotated structure, not to derived classes.
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
 except if the attribute is of a type like `std::optional` (`simdjson::concepts::optional_type`).

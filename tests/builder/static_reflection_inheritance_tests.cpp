@@ -86,8 +86,8 @@ struct NonVirtualDiamond : NonVirtualLeft, NonVirtualRight {
 };
 
 // Mixed-access non-virtual diamond: the first base inherits the root privately
-// and the second inherits it publicly. Both directions use the first public
-// path, so they agree on MixedPublic::MixedRoot.
+// and the second inherits it publicly. Serialization and deserialization both
+// use the first public path, so they agree on MixedPublic::MixedRoot.
 struct MixedRoot {
   int root_id = 0;
 };
@@ -158,8 +158,7 @@ struct DefaultBaseTypeDerived : DefaultBaseType {
   int level = 0;
 };
 
-// A structure-level default_value applies to the members the structure
-// declares, not to inherited members; the base must carry its own annotation.
+// The derived default_value does not apply to the inherited member.
 struct RootDefaultBase {
   int base_required = 0;
 };
@@ -270,6 +269,21 @@ struct BitFieldBase {
 };
 struct BitFieldDerived : BitFieldBase {
   unsigned extra : 3;
+};
+struct [[= simdjson::deny_unknown_fields]] StrictBitField : BitFieldBase {
+  unsigned extra : 3;
+};
+
+struct FlattenedPartBase {
+  int flat_base = 0;
+};
+struct FlattenedPart : FlattenedPartBase {
+  int flat_own = 0;
+};
+struct FlattenWithBaseHolder {
+  int before = 0;
+  [[= simdjson::flatten]] FlattenedPart nested{};
+  int after = 0;
 };
 
 // A with<Adapter> serializer in a base writes through the string_builder and
@@ -701,7 +715,6 @@ bool inherited_extract_into_test() {
   ASSERT_EQUAL(all.part.offset, 20);
   ASSERT_EQUAL(all.extra, 2);
 
-  // The object path shares extract_members with the document path.
   ExtractDerived via_object{};
   ASSERT_SUCCESS((extract_into_object_as<"base_id", "extra">(json, via_object)));
   ASSERT_EQUAL(via_object.base_id, 11);
@@ -919,6 +932,61 @@ bool bit_field_serialization_test() {
   TEST_SUCCEED();
 }
 
+bool bit_field_deserialization_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  BitFieldOwn own{0, 0};
+  ASSERT_SUCCESS(parse_as(R"({"flags":9,"value":3})", own));
+  // Bit-fields are serialized but not deserialized.
+  ASSERT_EQUAL(own.flags, 0u);
+  ASSERT_EQUAL(own.value, 3);
+
+  std::string out;
+  own.flags = 9;
+  ASSERT_SUCCESS((simdjson::extract_from<"flags", "value">(own).get(out)));
+  ASSERT_EQUAL(out, R"({"flags":9,"value":3})");
+  BitFieldOwn extracted{0, 0};
+  ASSERT_SUCCESS((extract_into_as<"value">(R"({"flags":9,"value":3})", extracted)));
+  ASSERT_EQUAL(extracted.flags, 0u);
+  ASSERT_EQUAL(extracted.value, 3);
+
+  BitFieldDerived derived{};
+  ASSERT_SUCCESS(parse_as(R"({"bits":17,"base_value":4,"extra":5})", derived));
+  ASSERT_EQUAL(derived.bits, 0u);
+  ASSERT_EQUAL(derived.base_value, 4);
+  ASSERT_EQUAL(derived.extra, 0u);
+
+  StrictBitField strict{};
+  ASSERT_SUCCESS(parse_as(R"({"bits":17,"base_value":4,"extra":5})", strict));
+  ASSERT_EQUAL(strict.bits, 0u);
+  ASSERT_EQUAL(strict.base_value, 4);
+  ASSERT_EQUAL(strict.extra, 0u);
+  ASSERT_ERROR(parse_as(R"({"base_value":4,"other":1})", strict), simdjson::UNKNOWN_FIELD);
+#endif
+  TEST_SUCCEED();
+}
+
+bool flatten_with_base_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  FlattenWithBaseHolder original;
+  original.before = 1;
+  original.nested.flat_base = 2;
+  original.nested.flat_own = 3;
+  original.after = 4;
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(original).get(out));
+  ASSERT_EQUAL(out, R"({"before":1,"flat_base":2,"flat_own":3,"after":4})");
+  FlattenWithBaseHolder parsed;
+  ASSERT_SUCCESS(parse_as(out, parsed));
+  ASSERT_EQUAL(parsed.before, 1);
+  ASSERT_EQUAL(static_cast<FlattenedPartBase &>(parsed.nested).flat_base, 2);
+  ASSERT_EQUAL(parsed.nested.flat_own, 3);
+  ASSERT_EQUAL(parsed.after, 4);
+#endif
+  TEST_SUCCEED();
+}
+
 bool root_default_value_scope_test() {
   TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
@@ -957,7 +1025,9 @@ bool run() {
       && base_pointer_to_derived_test()
       && adapter_in_base_bound_test()
       && bounded_fields_include_base_test()
-      && bit_field_serialization_test();
+      && bit_field_serialization_test()
+      && bit_field_deserialization_test()
+      && flatten_with_base_test();
 }
 
 } // namespace inheritance_tests

@@ -315,7 +315,10 @@ before the members of the derived class, in base-clause order and depth first.
 A base type is visited once: with a diamond its members are written once,
 through the first public path. In a non-virtual diamond the second base
 subobject is not written, and non-public bases are not serialized.
-`extract_from` accepts inherited members by their JSON keys.
+Non-public members of public bases are serialized but not deserialized or
+accepted by `extract_from` or `extract_into`. Bit-field members are serialized
+but not deserialized. `extract_from` accepts inherited members by their JSON
+keys.
 
 Other annotations, modelled after the Rust serde library, affect serialization:
 
