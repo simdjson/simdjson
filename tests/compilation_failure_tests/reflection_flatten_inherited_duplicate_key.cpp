@@ -21,12 +21,13 @@ struct derived : base {
 
 int main() {
   derived d{};
-  d.y = 2;
   std::string out;
-  if (builder::to_json(d, out)) { return 1; }
 #if COMPILATION_TEST_USE_FAILING_CODE
+  if (builder::to_json(d, out)) { return 1; }
   return 0;
 #else
+  d.y = 2;
+  if (builder::to_json(d, out)) { return 1; }
   return out == R"({"x":0,"y":2})" ? 0 : 1;
 #endif
 }

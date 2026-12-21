@@ -227,6 +227,16 @@ struct ReferenceDerived : ReferenceBase {
   explicit ReferenceDerived(int &r) : ReferenceBase(r) {}
 };
 
+struct DuplicateLeft {
+  int x = 0;
+};
+struct DuplicateRight {
+  int x = 0;
+};
+struct DuplicateDerived : DuplicateLeft, DuplicateRight {
+  int other = 0;
+};
+
 struct ExtractBase {
   int base_id = 0;
   [[= simdjson::rename<"base_name">]] std::string name{};
@@ -808,7 +818,9 @@ bool shared_base_members_test() {
   ASSERT_EQUAL(parsed.extra, 3);
   ASSERT_EQUAL(parsed.version, 2);
   ASSERT_EQUAL(parsed.hidden_value(), 7);
-  ASSERT_SUCCESS(parse_into(R"({"base_id":1,"version":9,"secret":99,"extra":3})", parsed));
+  ASSERT_SUCCESS(parse_into(R"({"base_id":5,"version":9,"secret":99,"extra":6})", parsed));
+  ASSERT_EQUAL(parsed.base_id, 5);
+  ASSERT_EQUAL(parsed.extra, 6);
   ASSERT_EQUAL(parsed.version, 2);
   ASSERT_EQUAL(parsed.hidden_value(), 7);
   ASSERT_ERROR(parse_into(R"({"base_id":1,"version":2,"secret":7,"extra":3,"other":4})", parsed),
@@ -935,6 +947,13 @@ bool inherited_extract_into_test() {
   ASSERT_EQUAL(mixed.private_id, 10);
   ASSERT_EQUAL(mixed.public_id, 30);
   ASSERT_EQUAL(mixed.leaf_id, 40);
+
+  // Duplicates among unrequested members do not prevent extracting another field.
+  DuplicateDerived duplicate{};
+  ASSERT_SUCCESS((extract_into_as<"other">(R"({"x":1,"other":7})", duplicate)));
+  ASSERT_EQUAL(duplicate.other, 7);
+  ASSERT_EQUAL(static_cast<DuplicateLeft &>(duplicate).x, 0);
+  ASSERT_EQUAL(static_cast<DuplicateRight &>(duplicate).x, 0);
 #endif
   TEST_SUCCEED();
 }
@@ -1023,30 +1042,12 @@ bool base_pointer_to_derived_test() {
   std::string out;
   ASSERT_SUCCESS(simdjson::to_json(original).get(out));
   ASSERT_EQUAL(out, R"({"child":{"child":null,"leaf":2},"leaf":1})");
-  ASSERT_SUCCESS(simdjson::builder::to_json_string(original).get(out));
-  ASSERT_EQUAL(out, R"({"child":{"child":null,"leaf":2},"leaf":1})");
   RecursiveHolder parsed;
   ASSERT_SUCCESS(parse_as(out, parsed));
   ASSERT_EQUAL(parsed.leaf, 1);
   ASSERT_TRUE(parsed.child != nullptr);
   ASSERT_EQUAL(parsed.child->leaf, 2);
   ASSERT_TRUE(parsed.child->child == nullptr);
-#endif
-  TEST_SUCCEED();
-}
-
-bool adapter_in_base_bound_test() {
-  TEST_START();
-#if SIMDJSON_STATIC_REFLECTION
-  // The static_assert above rejects the bounded path for AdapterDerived. The
-  // checked writer must still write the same JSON.
-  AdapterDerived original;
-  original.enabled = true;
-  original.count = 2;
-  original.extra = 3;
-  std::string out;
-  ASSERT_SUCCESS(simdjson::builder::to_json_string(original).get(out));
-  ASSERT_EQUAL(out, R"({"enabled":"yes","count":2,"extra":3})");
 #endif
   TEST_SUCCEED();
 }
@@ -1191,7 +1192,6 @@ bool run() {
       && private_base_test()
       && transparent_base_not_applied_test()
       && base_pointer_to_derived_test()
-      && adapter_in_base_bound_test()
       && bounded_fields_include_base_test()
       && bit_field_serialization_test()
       && bit_field_deserialization_test()

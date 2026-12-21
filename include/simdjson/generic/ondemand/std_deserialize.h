@@ -707,8 +707,9 @@ struct duplicate_accepted_key {
   std::meta::info second_path;
 };
 
+template <class Fields>
 consteval duplicate_accepted_key find_duplicate_accepted_key(
-    std::meta::info type, const std::vector<std::meta::info> &fields) {
+    std::meta::info type, const Fields &fields) {
   struct seen_key {
     const char *key;
     std::meta::info path;
@@ -734,7 +735,7 @@ consteval duplicate_accepted_key duplicate_accepted_key_of() {
     // Direct member identifiers are unique within a type.
     return {false, nullptr, ^^T, std::meta::info{}, std::meta::info{}};
   }
-  return find_duplicate_accepted_key(^^T, eligible_fields(^^T));
+  return find_duplicate_accepted_key(^^T, cached_eligible_fields<T>);
 }
 
 consteval std::string duplicate_accepted_key_message(const duplicate_accepted_key &duplicate) {
@@ -1109,7 +1110,7 @@ simdjson_warn_unused simdjson_inline error_code extract_declared_members(Source 
           if (error == NO_SUCH_FIELD) { error = source.find_field_unordered(std::string_view(key)).get(field_value); }
         }
         if (error == NO_SUCH_FIELD) {
-          if constexpr (!All && concepts::optional_type<decltype(out.[:mem:])> && !has_default<mem>()) {
+          if constexpr (concepts::optional_type<decltype(out.[:mem:])> && !has_default<mem>()) {
             out.[:mem:].reset();
           } else {
             SIMDJSON_TRY(on_missing_member<mem>(out.[:mem:]));

@@ -433,21 +433,33 @@ namespace builder_tests {
     TEST_SUCCEED();
   }
 
+  inline bool volatile_int_is_zero(int v) { return v == 0; }
+
   bool test_volatile_member() {
     TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
     struct VolatileMember {
       volatile int value;
+      volatile char c;
+      volatile bool flag;
+      [[= simdjson::skip_serializing_if<volatile_int_is_zero>]] volatile int skipped_zero;
       int other;
     };
     VolatileMember v{};
     v.value = 5;
+    v.c = 'A';
+    v.flag = true;
+    v.skipped_zero = 0;
     v.other = 7;
     std::string json;
     ASSERT_SUCCESS(builder::to_json_string(v).get(json));
-    ASSERT_EQUAL(json, R"({"value":5,"other":7})");
-    ASSERT_SUCCESS((simdjson::extract_from<"value">(v).get(json)));
-    ASSERT_EQUAL(json, R"({"value":5})");
+    ASSERT_EQUAL(json, R"({"value":5,"c":"A","flag":true,"other":7})");
+    v.flag = false;
+    v.skipped_zero = 1;
+    ASSERT_SUCCESS(builder::to_json_string(v).get(json));
+    ASSERT_EQUAL(json, R"({"value":5,"c":"A","flag":false,"skipped_zero":1,"other":7})");
+    ASSERT_SUCCESS((simdjson::extract_from<"value", "c">(v).get(json)));
+    ASSERT_EQUAL(json, R"({"value":5,"c":"A"})");
 #endif
     TEST_SUCCEED();
   }

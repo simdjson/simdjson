@@ -62,6 +62,75 @@ struct FlattenPredicateOuter {
   int tail = 0;
 };
 
+struct FlattenPredicateInnerA {
+  int a1 = 0;
+  int a2 = 0;
+};
+inline int flatten_predicate_calls_a = 0;
+inline bool flatten_predicate_result_a = false;
+inline bool flatten_member_skip_a(const FlattenPredicateInnerA &) {
+  ++flatten_predicate_calls_a;
+  return flatten_predicate_result_a;
+}
+struct FlattenPredicateInnerB {
+  int b1 = 0;
+};
+inline int flatten_predicate_calls_b = 0;
+inline bool flatten_predicate_result_b = false;
+inline bool flatten_member_skip_b(const FlattenPredicateInnerB &) {
+  ++flatten_predicate_calls_b;
+  return flatten_predicate_result_b;
+}
+struct TwoFlattenGroups {
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<flatten_member_skip_a>]] FlattenPredicateInnerA first{};
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<flatten_member_skip_b>]] FlattenPredicateInnerB second{};
+  int tail = 0;
+};
+
+struct NestedFlattenLeaf {
+  int value = 0;
+  [[= simdjson::skip_serializing_if<is_zero>]] int zero = 0;
+};
+inline int nested_flatten_inner_calls = 0;
+inline bool nested_flatten_inner_result = false;
+inline bool nested_flatten_inner_skip(const NestedFlattenLeaf &) {
+  ++nested_flatten_inner_calls;
+  return nested_flatten_inner_result;
+}
+struct NestedFlattenMid {
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<nested_flatten_inner_skip>]] NestedFlattenLeaf leaf{};
+  int mid_value = 0;
+};
+inline int nested_flatten_outer_calls = 0;
+inline bool nested_flatten_outer_result = false;
+inline bool nested_flatten_outer_skip(const NestedFlattenMid &) {
+  ++nested_flatten_outer_calls;
+  return nested_flatten_outer_result;
+}
+struct NestedFlattenOuter {
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<nested_flatten_outer_skip>]] NestedFlattenMid mid{};
+  int top_value = 0;
+};
+
+struct EmptyFlattenLeaf {};
+inline int empty_flatten_calls = 0;
+inline bool empty_flatten_skip(const EmptyFlattenLeaf &) {
+  ++empty_flatten_calls;
+  return false;
+}
+struct EmptyFlattenOuter {
+  [[= simdjson::flatten, = simdjson::skip_serializing_if<empty_flatten_skip>]] EmptyFlattenLeaf inner{};
+  int tail = 0;
+};
+
+struct FlattenWithOptionalInner {
+  std::optional<int> maybe{};
+  int required{};
+};
+struct FlattenWithOptionalOuter {
+  [[= simdjson::flatten]] FlattenWithOptionalInner inner{};
+};
+
 struct Settings {
   std::string host = "";
   [[= simdjson::default_value]] int port = 8080;
@@ -832,6 +901,11 @@ bool extract_flatten_test() {
   ASSERT_EQUAL(t.trace.span_id, "s1");
   ASSERT_EQUAL(t.page.limit, 0); // not requested
   ASSERT_ERROR((extract_as<"page">(R"({"limit":10})", t)), simdjson::NO_SUCH_FIELD);
+  FlattenWithOptionalOuter optional{};
+  optional.inner.maybe = 5;
+  ASSERT_SUCCESS((extract_as<"inner">(R"({"required":3})", optional)));
+  ASSERT_EQUAL(optional.inner.required, 3);
+  ASSERT_FALSE(optional.inner.maybe.has_value());
 #endif
   TEST_SUCCEED();
 }
@@ -1045,6 +1119,86 @@ bool flatten_predicate_group_test() {
   ASSERT_SUCCESS((simdjson::extract_from<"inner">(outer).get(out)));
   ASSERT_EQUAL(flatten_predicate_calls, 1);
   ASSERT_EQUAL(out, R"({})");
+
+  TwoFlattenGroups groups;
+  groups.first.a1 = 11;
+  groups.first.a2 = 12;
+  groups.second.b1 = 21;
+  groups.tail = 31;
+  flatten_predicate_result_a = false;
+  flatten_predicate_result_b = false;
+  flatten_predicate_calls_a = 0;
+  flatten_predicate_calls_b = 0;
+  ASSERT_SUCCESS(simdjson::to_json(groups).get(out));
+  ASSERT_EQUAL(out, R"({"a1":11,"a2":12,"b1":21,"tail":31})");
+  ASSERT_EQUAL(flatten_predicate_calls_a, 1);
+  ASSERT_EQUAL(flatten_predicate_calls_b, 1);
+  flatten_predicate_result_a = true;
+  flatten_predicate_calls_a = 0;
+  flatten_predicate_calls_b = 0;
+  ASSERT_SUCCESS(simdjson::to_json(groups).get(out));
+  ASSERT_EQUAL(out, R"({"b1":21,"tail":31})");
+  ASSERT_EQUAL(flatten_predicate_calls_a, 1);
+  ASSERT_EQUAL(flatten_predicate_calls_b, 1);
+  flatten_predicate_result_a = false;
+  flatten_predicate_result_b = true;
+  flatten_predicate_calls_a = 0;
+  flatten_predicate_calls_b = 0;
+  ASSERT_SUCCESS(simdjson::to_json(groups).get(out));
+  ASSERT_EQUAL(out, R"({"a1":11,"a2":12,"tail":31})");
+  ASSERT_EQUAL(flatten_predicate_calls_a, 1);
+  ASSERT_EQUAL(flatten_predicate_calls_b, 1);
+  flatten_predicate_result_b = false;
+  flatten_predicate_calls_a = 0;
+  flatten_predicate_calls_b = 0;
+  ASSERT_SUCCESS((simdjson::extract_from<"tail">(groups).get(out)));
+  ASSERT_EQUAL(out, R"({"tail":31})");
+  ASSERT_EQUAL(flatten_predicate_calls_a, 1);
+  ASSERT_EQUAL(flatten_predicate_calls_b, 1);
+
+  NestedFlattenOuter nested;
+  nested.mid.leaf.value = 5;
+  nested.mid.leaf.zero = 0;
+  nested.mid.mid_value = 6;
+  nested.top_value = 7;
+  nested_flatten_outer_result = false;
+  nested_flatten_inner_result = false;
+  nested_flatten_outer_calls = 0;
+  nested_flatten_inner_calls = 0;
+  ASSERT_SUCCESS(simdjson::to_json(nested).get(out));
+  ASSERT_EQUAL(out, R"({"value":5,"mid_value":6,"top_value":7})");
+  ASSERT_EQUAL(nested_flatten_outer_calls, 1);
+  ASSERT_EQUAL(nested_flatten_inner_calls, 1);
+  nested_flatten_inner_result = true;
+  nested_flatten_outer_calls = 0;
+  nested_flatten_inner_calls = 0;
+  ASSERT_SUCCESS(simdjson::to_json(nested).get(out));
+  ASSERT_EQUAL(out, R"({"mid_value":6,"top_value":7})");
+  ASSERT_EQUAL(nested_flatten_outer_calls, 1);
+  ASSERT_EQUAL(nested_flatten_inner_calls, 1);
+  nested_flatten_inner_result = false;
+  nested_flatten_outer_result = true;
+  nested_flatten_outer_calls = 0;
+  nested_flatten_inner_calls = 0;
+  ASSERT_SUCCESS(simdjson::to_json(nested).get(out));
+  ASSERT_EQUAL(out, R"({"top_value":7})");
+  ASSERT_EQUAL(nested_flatten_outer_calls, 1);
+  ASSERT_EQUAL(nested_flatten_inner_calls, 0);
+
+  EmptyFlattenOuter empty;
+  empty.tail = 9;
+  empty_flatten_calls = 0;
+  ASSERT_SUCCESS(simdjson::to_json(empty).get(out));
+  ASSERT_EQUAL(out, R"({"tail":9})");
+  ASSERT_EQUAL(empty_flatten_calls, 1);
+  empty_flatten_calls = 0;
+  ASSERT_SUCCESS((simdjson::extract_from<"tail">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({"tail":9})");
+  ASSERT_EQUAL(empty_flatten_calls, 1);
+  empty_flatten_calls = 0;
+  ASSERT_SUCCESS((simdjson::extract_from<"inner">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({})");
+  ASSERT_EQUAL(empty_flatten_calls, 1);
 #endif
   TEST_SUCCEED();
 }

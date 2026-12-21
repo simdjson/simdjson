@@ -295,13 +295,17 @@ inline constexpr bool is_recursive_v = is_recursive<T>();
 // False when the member has a skip_serializing_if<pred> annotation and
 // pred(value) is true.
 template <auto dm, typename V>
-simdjson_really_inline bool should_serialize(const V &value) {
+simdjson_really_inline bool should_serialize([[maybe_unused]] const V &value) {
   constexpr std::meta::info skip_if_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::skip_serializing_if_t);
   if constexpr (skip_if_type != std::meta::info{}) {
     using skip_if = typename [: skip_if_type :];
-    return !skip_if::predicate(value);
+    if constexpr (std::is_volatile_v<V> && (std::is_scalar_v<V> || std::is_enum_v<V>)) {
+      const std::remove_cv_t<V> copy = value;
+      return !skip_if::predicate(copy);
+    } else {
+      return !skip_if::predicate(value);
+    }
   } else {
-    (void)&value;
     return true;
   }
 }
@@ -469,31 +473,55 @@ consteval auto make_cached_serialization_fields() {
 template <class T>
 inline constexpr auto cached_serialization_fields = make_cached_serialization_fields<T>();
 
-// Each flatten member on the serialization paths, as a member_path ending at
-// that member.
-template <class Fields>
-consteval std::vector<std::meta::info> flatten_ancestor_paths(const Fields &fields) {
-  std::vector<std::meta::info> paths;
-  for (std::meta::info field : fields) {
-    std::vector<std::meta::info> steps = std::meta::template_arguments_of(field);
-    std::vector<std::meta::info> prefix;
-    for (std::size_t i = 0; i < steps.size(); ++i) {
-      std::meta::info step = std::meta::extract<std::meta::info>(steps[i]);
-      prefix.push_back(std::meta::reflect_constant(step));
-      if (i + 1 < steps.size() && std::meta::is_nonstatic_data_member(step)) {
-        std::meta::info path = std::meta::substitute(^^member_path, prefix);
-        bool seen = false;
-        for (std::meta::info existing : paths) { seen = seen || existing == path; }
-        if (!seen) { paths.push_back(path); }
+// Each flatten member on the serialization or extract paths, as a member_path
+// ending at that member, including flatten members with no serialized leaves.
+template <class T, bool Extract>
+consteval void append_flatten_ancestor_paths(std::vector<std::meta::info> &prefix,
+                                             std::vector<std::meta::info> &visited_bases,
+                                             std::vector<std::meta::info> &paths) {
+  template for (constexpr auto base : std::define_static_array(
+      std::meta::bases_of(^^T, std::meta::access_context::unchecked()))) {
+    if constexpr (std::meta::is_public(base)) {
+      constexpr std::meta::info base_key = std::meta::dealias(std::meta::type_of(base));
+      bool already_visited = false;
+      for (std::meta::info visited : visited_bases) {
+        if (visited == base_key) { already_visited = true; break; }
+      }
+      if (!already_visited) {
+        visited_bases.push_back(base_key);
+        using base_type = typename [: base_key :];
+        prefix.push_back(std::meta::reflect_constant(base));
+        append_flatten_ancestor_paths<std::remove_cvref_t<base_type>, Extract>(prefix, visited_bases, paths);
+        prefix.pop_back();
       }
     }
-  }
+  };
+  template for (constexpr auto dm : cached_data_members<T>) {
+    if constexpr (Extract ? simdjson::detail::is_extractable_member(dm, false) : is_serialized_member(dm)) {
+      prefix.push_back(std::meta::reflect_constant(dm));
+      if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
+        paths.push_back(std::meta::substitute(^^member_path, prefix));
+        using flattened = typename [: flatten_member_type<dm>() :];
+        std::vector<std::meta::info> flattened_bases;
+        append_flatten_ancestor_paths<std::remove_cvref_t<flattened>, Extract>(prefix, flattened_bases, paths);
+      }
+      prefix.pop_back();
+    }
+  };
+}
+
+template <class T, bool Extract>
+consteval std::vector<std::meta::info> flatten_ancestor_paths() {
+  std::vector<std::meta::info> prefix;
+  std::vector<std::meta::info> visited_bases;
+  std::vector<std::meta::info> paths;
+  append_flatten_ancestor_paths<T, Extract>(prefix, visited_bases, paths);
   return paths;
 }
 
 template <class T>
 inline constexpr auto cached_flatten_ancestor_paths =
-    std::define_static_array(flatten_ancestor_paths(cached_serialization_fields<T>));
+    std::define_static_array(flatten_ancestor_paths<T, false>());
 
 template <class Fields>
 consteval std::vector<std::size_t> flatten_ancestor_indices(std::meta::info field, const Fields &paths) {
@@ -529,23 +557,41 @@ simdjson_really_inline bool flatten_ancestors_should_serialize(
   return true;
 }
 
+template <class T, std::size_t N>
+simdjson_really_inline void finish_flatten_ancestors_should_serialize(
+    const T &t, std::array<unsigned char, N> &state) {
+  [[maybe_unused]] std::size_t index = 0;
+  template for (constexpr auto ancestor_path : cached_flatten_ancestor_paths<T>) {
+    if (state[index] == 0 && flatten_ancestors_should_serialize<T, ancestor_path>(t, state)) {
+      using step = [: ancestor_path :];
+      state[index] = should_serialize<step::leaf>(step::get(t)) ? 1 : 2;
+    }
+    ++index;
+  }
+}
+
 // Serialize a member value, through its with<Adapter> annotation when the
 // adapter provides a serialize function.
 template <auto dm, class W, typename V>
 simdjson_really_inline void atom_member(W &w, const V &value) {
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
-  if constexpr (!member_has_writer<dm>()) {
-    (void)w;
-    (void)value;
-  } else if constexpr (with_type != std::meta::info{}) {
-    using adapter = typename [: with_type :]::adapter;
-    if constexpr (requires(string_builder &b) { adapter::serialize(b, value); }) {
-      call_through_string_builder(w, [&](string_builder &b) { adapter::serialize(b, value); });
+  if constexpr (std::is_volatile_v<V> && (std::is_scalar_v<V> || std::is_enum_v<V>)) {
+    const std::remove_cv_t<V> copy = value;
+    atom_member<dm>(w, copy);
+  } else {
+    constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
+    if constexpr (!member_has_writer<dm>()) {
+      (void)w;
+      (void)value;
+    } else if constexpr (with_type != std::meta::info{}) {
+      using adapter = typename [: with_type :]::adapter;
+      if constexpr (requires(string_builder &b) { adapter::serialize(b, value); }) {
+        call_through_string_builder(w, [&](string_builder &b) { adapter::serialize(b, value); });
+      } else {
+        atom(w, value);
+      }
     } else {
       atom(w, value);
     }
-  } else {
-    atom(w, value);
   }
 }
 
@@ -604,6 +650,7 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
       atom_member<field::leaf>(w, field::get(t));
     }
   };
+  finish_flatten_ancestors_should_serialize(t, state);
 }
 
 } // namespace annotation_detail
@@ -1122,10 +1169,10 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
-#if SIMDJSON_EXCEPTIONS
-    // resize_and_overwrite requires its callback not to throw. Catch a
-    // predicate exception, let the resize finish with a valid empty string,
-    // then rethrow it to the caller.
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+    // resize_and_overwrite requires its callback not to throw. Catch an
+    // exception from a predicate or serializer, let the resize finish with a
+    // valid empty string, then rethrow it to the caller.
     std::exception_ptr failure;
     auto write = [&z, &failure](char *p) noexcept {
       try {
@@ -1150,7 +1197,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     s.resize(bound);
     s.resize(write(s.data()));
 #endif
-#if SIMDJSON_EXCEPTIONS
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
     if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
@@ -1235,7 +1282,7 @@ inline constexpr auto cached_extract_entries = make_cached_extract_entries<T>();
 
 template <class T>
 inline constexpr auto cached_extract_flatten_ancestor_paths =
-    std::define_static_array(flatten_ancestor_paths(cached_extract_entries<T>));
+    std::define_static_array(flatten_ancestor_paths<T, true>());
 
 template <class T, std::meta::info FieldPath, std::size_t N>
 simdjson_really_inline bool extract_flatten_ancestors_should_serialize(
@@ -1249,6 +1296,19 @@ simdjson_really_inline bool extract_flatten_ancestors_should_serialize(
     if (state[index] == 2) { return false; }
   }
   return true;
+}
+
+template <class T, std::size_t N>
+simdjson_really_inline void finish_extract_flatten_ancestors_should_serialize(
+    const T &t, std::array<unsigned char, N> &state) {
+  [[maybe_unused]] std::size_t index = 0;
+  template for (constexpr auto ancestor_path : cached_extract_flatten_ancestor_paths<T>) {
+    if (state[index] == 0 && extract_flatten_ancestors_should_serialize<T, ancestor_path>(t, state)) {
+      using step = [: ancestor_path :];
+      state[index] = should_serialize<step::leaf>(step::get(t)) ? 1 : 2;
+    }
+    ++index;
+  }
 }
 
 // True when a data member on the path (a flatten ancestor) accepts one of
@@ -1269,6 +1329,9 @@ consteval bool has_requested_flatten_ancestor(std::meta::info path) {
 // A repeated emitted key among the entries selected by FieldNames.
 template <class T, constevalutil::fixed_string... FieldNames>
 consteval duplicate_serialized_key extract_duplicate_key() {
+  if (simdjson::detail::has_annotation(^^T, ^^simdjson::detail::transparent_tag)) {
+    (void)simdjson::detail::transparent_member(^^T);
+  }
   std::vector<std::meta::info> selected;
   for (std::meta::info path : extract_entries<T>()) {
     std::meta::info leaf = std::meta::extract<std::meta::info>(
@@ -1313,6 +1376,7 @@ simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first)
       }
     }
   };
+  finish_extract_flatten_ancestors_should_serialize(obj, state);
 }
 
 } // namespace annotation_detail

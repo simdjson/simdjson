@@ -17,7 +17,7 @@ struct [[= simdjson::transparent]] T
 };
 
 int main() {
-  auto json = R"({"value":42})"_padded;
+  auto json = R"(42)"_padded;
   ondemand::parser parser;
   ondemand::document doc;
   if (parser.iterate(json).get(doc)) { return 1; }

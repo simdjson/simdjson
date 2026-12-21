@@ -25,5 +25,9 @@ int main() {
   if (parser.iterate(json).get(doc) != SUCCESS) { return 1; }
   derived d{};
   if (doc.get<derived>().get(d) != SUCCESS) { return 1; }
+#if COMPILATION_TEST_USE_FAILING_CODE
+  return 0;
+#else
   return static_cast<base &>(d).x == 1 && d.z == 3 ? 0 : 1;
+#endif
 }

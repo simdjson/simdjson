@@ -19,6 +19,7 @@ struct [[= simdjson::transparent]] T
 
 int main() {
   T t{};
-  auto out = simdjson::extract_from<"value">(t);
-  return out.error() == SUCCESS ? 0 : 1;
+  std::string out;
+  if (simdjson::extract_from<"value">(t).get(out) != SUCCESS) { return 1; }
+  return out == R"({"value":0})" ? 0 : 1;
 }
