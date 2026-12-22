@@ -1,6 +1,5 @@
-// A transparent structure is serialized as its single data member. Base
-// classes would be dropped, so a transparent structure with bases fails to
-// compile.
+// A transparent structure is serialized as its single data member and cannot
+// have base classes, so a transparent structure with bases fails to compile.
 
 #include "simdjson.h"
 

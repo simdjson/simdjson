@@ -188,6 +188,16 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "two members of this structure emit the same JSON key")
+  # extract_from rejects the same duplicate independently of to_json.
+  add_dual_compile_test(reflection_inherited_duplicate_key_extract)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure emit the same JSON key")
+  # A requested flatten member includes non-public keys in the extract_from check.
+  add_dual_compile_test(reflection_extract_flatten_private_duplicate)
+  set_property(TEST reflection_extract_flatten_private_duplicate_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_extract_flatten_private_duplicate_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure emit the same JSON key")
   # Two public bases that accept the same JSON key collide during deserialization.
   add_dual_compile_test(reflection_inherited_duplicate_key_deserialize)
   set_property(TEST reflection_inherited_duplicate_key_deserialize_should_not_compile PROPERTY WILL_FAIL FALSE)

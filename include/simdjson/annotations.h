@@ -24,7 +24,7 @@
  *
  * Structure (container) annotations:
  *
- *   [[= simdjson::rename_all<simdjson::case_style::camel_case>]]  rename every member
+ *   [[= simdjson::rename_all<simdjson::case_style::camel_case>]]  rename every declared member
  *   [[= simdjson::default_value]]              no missing key is an error
  *   [[= simdjson::deny_unknown_fields]]        unknown keys are a deserialization error
  *   [[= simdjson::transparent]]                (de)serialize as the single member
@@ -170,7 +170,8 @@ inline constexpr detail::is_empty_t is_empty{};
 // Usage: [[= simdjson::default_value]] int port = 8080;
 // When the key is missing from the JSON input, the member is left untouched
 // (with get<T>(), it keeps its default member initializer) instead of reporting
-// NO_SUCH_FIELD. Applied to a structure, it applies to all of its members.
+// NO_SUCH_FIELD. Applied to a structure, it applies to the members the
+// structure declares, not to inherited members.
 inline constexpr detail::default_value_tag default_value{};
 
 // Usage: [[= simdjson::default_from<make_port>]] int port;

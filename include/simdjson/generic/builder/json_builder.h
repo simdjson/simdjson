@@ -359,7 +359,9 @@ consteval void append_serialized_keys(std::meta::info type, std::vector<std::str
     if (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
       std::meta::info flattened = simdjson::detail::flattened_type(dm);
       if (std::meta::extract<bool>(std::meta::substitute(^^flattenable_type, {flattened}))) {
-        append_serialized_keys<Extract>(flattened, keys);
+        // A requested flatten member is written as to_json writes it, including
+        // non-public members of the flattened type and its public bases.
+        append_serialized_keys<false>(flattened, keys);
       }
     } else {
       keys.push_back(simdjson::detail::json_key_name(dm));

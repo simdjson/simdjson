@@ -1639,7 +1639,7 @@ and then assign values to the public members.
 Public base classes participate as well: their public members are read before
 the derived members, in base-clause order and depth first. Non-public bases are
 ignored. A base type repeated in the hierarchy (a diamond) is rejected at
-compile time when its members would accept the same JSON keys.
+compile time through the duplicate-key check.
 
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
@@ -1799,7 +1799,7 @@ Annotations on structures:
 
 | Annotation | serde equivalent | Effect |
 |---|---|---|
-| `[[= simdjson::rename_all<simdjson::case_style::camel_case>]]` | `rename_all` | rename every member |
+| `[[= simdjson::rename_all<simdjson::case_style::camel_case>]]` | `rename_all` | rename every declared member |
 | `[[= simdjson::default_value]]` | `default` | no missing key is an error |
 | `[[= simdjson::deny_unknown_fields]]` | `deny_unknown_fields` | an unknown key is an error (`UNKNOWN_FIELD`) |
 | `[[= simdjson::transparent]]` | `transparent` | (de)serialize as the single member |
@@ -1817,8 +1817,9 @@ struct RenamedFields {
 // {"first_name":"Alice","last_name":"Smith","age":30}
 ```
 
-The `rename_all` annotation applies a naming convention to all members of a structure
-(or all enumerators of an enumeration). The C++ identifier is split into words at
+The `rename_all` annotation applies a naming convention to the members declared by a
+structure (inherited members keep the naming of their base). It also applies to all
+enumerators of an enumeration. The C++ identifier is split into words at
 underscores and at case changes (`user_id`, `userId` and `UserId` all have the words
 `user` and `id`), and the words are joined according to the convention:
 `lowercase` (`userid`), `uppercase` (`USERID`), `pascal_case` (`UserId`),
@@ -1905,11 +1906,15 @@ struct Settings {
   [[= simdjson::default_from<[] { return std::string("guest"); }>]] std::string user;
 };
 
-struct [[= simdjson::default_value]] Options { // every member is optional
+struct [[= simdjson::default_value]] Options { // every declared member is optional
   bool verbose = false;
   int level = 1;
 };
 ```
+
+A structure-level `default_value` applies to the members the structure declares,
+not to inherited members: put `default_value` on the base class to default its
+members.
 
 ##### Rejecting unknown fields
 

@@ -314,7 +314,7 @@ Public base classes are serialized before the derived members, in base-clause
 order and depth first. All data members of a public base are serialized,
 including private and const members; non-public bases are not serialized. A
 base type repeated in the hierarchy (a diamond) is rejected at compile time
-when its members would emit the same JSON key.
+through the duplicate-key check.
 
 Other annotations, modelled after the Rust serde library, affect serialization:
 
@@ -403,7 +403,8 @@ its `skip_serializing_if` predicate is true, and its `with<Adapter>` serializer
 is used.
 Requesting a member annotated with `flatten` by its name writes all of its
 members in place, as `to_json` does; each of its members can also be requested
-by its JSON key.
+by its JSON key. Public inherited members can be requested by their JSON keys;
+members of non-public bases are not extractable.
 
 ### Without `string_buffer` instance but with explicit error handling
 

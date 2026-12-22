@@ -118,6 +118,14 @@ struct PrivateDerived : private PrivateBase {
   void set_value(int v) { base_value = v; }
 };
 
+struct PrivateCollisionBase {
+private:
+  int x = 1;
+};
+struct PrivateCollisionDerived : PrivateCollisionBase {
+  int x = 2;
+};
+
 struct RecursiveHolder;
 struct RecursiveBase {
   std::unique_ptr<RecursiveHolder> child;
@@ -310,7 +318,7 @@ bool base_access_and_deny_unknown_test() {
   ASSERT_SUCCESS(simdjson::to_json(original).get(out));
   ASSERT_EQUAL(out, R"({"base_id":1,"version":2,"hidden":7,"extra":2})");
   StrictDerived parsed;
-  ASSERT_SUCCESS(parse_into(out, parsed));
+  ASSERT_SUCCESS(parse_into(R"({"base_id":1,"version":9,"hidden":99,"extra":2})", parsed));
   ASSERT_EQUAL(parsed.base_id, 1);
   ASSERT_EQUAL(parsed.version, 2);
   ASSERT_EQUAL(parsed.hidden_value(), 7);
@@ -351,6 +359,10 @@ bool inherited_extract_from_test() {
   renamed.other = 2;
   ASSERT_SUCCESS((simdjson::extract_from<"base_id", "label", "derived_id">(renamed).get(out)));
   ASSERT_EQUAL(out, R"({"base_id":1,"name":"n","derived_id":2})");
+
+  PrivateCollisionDerived collision;
+  ASSERT_SUCCESS((simdjson::extract_from<"x">(collision).get(out)));
+  ASSERT_EQUAL(out, R"({"x":2})");
 #endif
   TEST_SUCCEED();
 }
