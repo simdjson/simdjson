@@ -263,6 +263,7 @@ bool inherited_annotations_test() {
   AdapterDerived parsed_adapter;
   ASSERT_SUCCESS(parse_as(R"({"extra":3,"count":2,"enabled":"no"})", parsed_adapter));
   ASSERT_FALSE(parsed_adapter.enabled);
+  ASSERT_EQUAL(parsed_adapter.count, 2);
   ASSERT_EQUAL(parsed_adapter.extra, 3);
 
   DefaultsDerived defaults;

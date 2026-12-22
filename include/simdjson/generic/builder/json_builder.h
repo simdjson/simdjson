@@ -345,16 +345,21 @@ inline constexpr const char *cached_enum_key = std::define_static_string(
     constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
 
 // Append the JSON keys emitted for `type`, its public bases and flattened members.
+template <bool Extract>
 consteval void append_serialized_keys(std::meta::info type, std::vector<std::string_view> &keys) {
   for (std::meta::info base : simdjson::detail::public_bases_of(type)) {
-    append_serialized_keys(std::meta::dealias(std::meta::type_of(base)), keys);
+    append_serialized_keys<Extract>(std::meta::dealias(std::meta::type_of(base)), keys);
   }
   for (std::meta::info dm : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
-    if (!is_serialized_member(dm)) { continue; }
+    if constexpr (Extract) {
+      if (!simdjson::detail::is_extractable_member(dm, false)) { continue; }
+    } else {
+      if (!is_serialized_member(dm)) { continue; }
+    }
     if (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
       std::meta::info flattened = simdjson::detail::flattened_type(dm);
       if (std::meta::extract<bool>(std::meta::substitute(^^flattenable_type, {flattened}))) {
-        append_serialized_keys(flattened, keys);
+        append_serialized_keys<Extract>(flattened, keys);
       }
     } else {
       keys.push_back(simdjson::detail::json_key_name(dm));
@@ -362,10 +367,10 @@ consteval void append_serialized_keys(std::meta::info type, std::vector<std::str
   }
 }
 
-template <class T>
+template <class T, bool Extract = false>
 consteval bool serialized_keys_are_distinct() {
   std::vector<std::string_view> keys;
-  append_serialized_keys(^^T, keys);
+  append_serialized_keys<Extract>(^^T, keys);
   for (size_t i = 0; i < keys.size(); ++i) {
     for (size_t j = i + 1; j < keys.size(); ++j) {
       if (keys[i] == keys[j]) { return false; }
@@ -1027,7 +1032,7 @@ template<constevalutil::fixed_string... FieldNames, typename T>
 void extract_from(string_builder &b, const T &obj) {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
                 "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
-  static_assert(annotation_detail::serialized_keys_are_distinct<T>(),
+  static_assert(annotation_detail::serialized_keys_are_distinct<T, true>(),
                 "simdjson builder: two members of this structure emit the same JSON key "
                 "(check rename, rename_all, flatten and base classes)");
   writer w(b);
