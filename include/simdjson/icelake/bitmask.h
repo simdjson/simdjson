@@ -16,11 +16,13 @@ namespace {
 // For example, prefix_xor(00100100) == 00011100
 //
 simdjson_inline uint64_t prefix_xor(const uint64_t bitmask) {
-  // There should be no such thing with a processor supporting avx2
-  // but not clmul.
-  __m128i all_ones = _mm_set1_epi8('\xFF');
-  __m128i result = _mm_clmulepi64_si128(_mm_set_epi64x(0ULL, bitmask), all_ones, 0);
-  return _mm_cvtsi128_si64(result);
+  // Depositing the alternating pattern at the set bits keeps the second, fourth, ... set bit: the
+  // closing quotes. Subtracting the opening quotes sets the bits from each opening quote up to, but
+  // not including, its closing quote. The pairs do not overlap, and an unmatched last quote borrows
+  // through to bit 63, as the prefix XOR does. No processor with AVX-512 VBMI2 implements pdep in
+  // microcode, and it runs on an integer unit while the carry-less multiplication needs a vector unit.
+  const uint64_t closing = _pdep_u64(0xAAAAAAAAAAAAAAAA, bitmask);
+  return closing - (bitmask & ~closing);
 }
 
 } // unnamed namespace
