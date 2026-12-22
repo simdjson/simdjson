@@ -1158,6 +1158,60 @@ namespace visit_tests {
   }
 #endif
 
+  // Quotes and escapes at every offset of the blocks that the string scanners read. Each is
+  // preceded and followed by '#' or ']', the characters one above '"' and '\\'.
+  bool string_scanner_boundaries() {
+    TEST_START();
+    ondemand::parser parser;
+    const std::string escapes[] = {"", "\\\"", "\\\\", "\\n", "\\u0041", "\\\\\\\""};
+    const std::string decoded[] = {"", "\"", "\\", "\n", "A", "\\\""};
+    for (char filler : {'#', ']', 'a'}) {
+      for (size_t before = 0; before <= 70; before++) {
+        for (size_t after : {size_t(0), size_t(1), size_t(7), size_t(8), size_t(15), size_t(16), size_t(17)}) {
+          for (size_t i = 0; i < sizeof(escapes) / sizeof(escapes[0]); i++) {
+            const std::string raw = std::string(before, filler) + escapes[i] + std::string(after, filler);
+            const std::string expected = std::string(before, filler) + decoded[i] + std::string(after, filler);
+            std::string text;
+            text.append("{\"").append(raw).append("\":[\"").append(raw).append("\",\"\"]}");
+            recorder rec;
+            rec.out.push_back('{');
+            rec.text('k', expected);
+            rec.out.push_back('[');
+            rec.text('s', expected);
+            rec.text('s', "");
+            rec.number(']', 2);
+            rec.number('}', 1);
+            std::string events;
+            ASSERT_SUCCESS(visit_text(parser, text, &events));
+            ASSERT_EQUAL(events, rec.out);
+
+            const padded_string json(text);
+            ondemand::document doc;
+            ASSERT_SUCCESS(parser.iterate(json).get(doc));
+            ASSERT_SUCCESS(doc.validate());
+            ondemand::object object;
+            ASSERT_SUCCESS(doc.get_object().get(object));
+            for (auto field : object) {
+              std::string value;
+              ASSERT_SUCCESS(field.value().at(0).get_string(value));
+              ASSERT_EQUAL(value, expected);
+            }
+          }
+          // An invalid escape is found wherever it is.
+          const std::string raw = std::string(before, filler) + "\\x" + std::string(after, filler);
+          std::string text;
+          text.append("[\"").append(raw).append("\"]");
+          ASSERT_ERROR(visit_text(parser, text), STRING_ERROR);
+          const padded_string json(text);
+          ondemand::document doc;
+          ASSERT_SUCCESS(parser.iterate(json).get(doc));
+          ASSERT_ERROR(doc.validate(), STRING_ERROR);
+        }
+      }
+    }
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return valid_documents() &&
            example_files() &&
@@ -1175,6 +1229,7 @@ namespace visit_tests {
 #endif
            result_forwarding() &&
            garbage_padding() &&
+           string_scanner_boundaries() &&
            nesting_limit_matches_dom() &&
            deep_siblings_after_stack_spill() &&
            deep_nesting_with_larger_max_depth() &&
