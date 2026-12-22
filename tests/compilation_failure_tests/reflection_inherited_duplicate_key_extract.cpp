@@ -1,5 +1,5 @@
-// extract_from rejects inherited duplicate keys it would emit, independently
-// of the to_json check.
+// extract_from rejects a structure with duplicate inherited keys, independently
+// of the to_json check. The duplicate is outside the requested field.
 
 #include "simdjson.h"
 

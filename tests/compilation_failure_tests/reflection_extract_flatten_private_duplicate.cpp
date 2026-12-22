@@ -1,5 +1,5 @@
-// A requested flatten member is written as to_json writes it, including its
-// non-public members. extract_from rejects a key that collides with those.
+// The extract_from duplicate check includes non-public members of a flattened
+// member, matching what to_json would write for that member.
 
 #include "simdjson.h"
 

@@ -314,7 +314,7 @@ Public base classes are serialized before the derived members, in base-clause
 order and depth first. All data members of a public base are serialized,
 including private and const members; non-public bases are not serialized. A
 base type repeated in the hierarchy (a diamond) is rejected at compile time
-through the duplicate-key check.
+when the repeated base contributes a duplicate JSON key.
 
 Other annotations, modelled after the Rust serde library, affect serialization:
 
