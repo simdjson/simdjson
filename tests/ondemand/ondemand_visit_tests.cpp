@@ -1170,6 +1170,10 @@ namespace visit_tests {
       {"\\\\", "\\"},
       {"\\n", "\n"},
       {"b\\t", "b\t"},
+      {"\\u0041", "A"},
+      {"a\\u0041", "aA"},
+      {"\\ud83d\\ude00", "\xf0\x9f\x98\x80"},
+      {"\\n\\u0041", "\nA"},
     };
     for (const auto &pattern : patterns) {
       for (size_t count = 0; count <= 40; count++) {
