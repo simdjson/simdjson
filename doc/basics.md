@@ -4202,6 +4202,9 @@ The `std::string` instance, once created, is independent. Unlike our `std::strin
 it does not point at data that is within our `parser` instance. The same caveat applies: you should
 only consume a JSON string once.
 
+The `get_string(receiver)` methods are `noexcept`: if assigning to the receiver throws (e.g.,
+`std::bad_alloc`), the program ends with `std::terminate`.
+
 Because `get_string()` is a template that requires a type that can be assigned a `std::string`, you
 can use it with features such as `std::optional`:
 
