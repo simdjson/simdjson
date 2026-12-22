@@ -200,7 +200,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {

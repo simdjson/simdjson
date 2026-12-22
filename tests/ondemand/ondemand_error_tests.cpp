@@ -2,6 +2,8 @@
 #include "test_ondemand.h"
 
 #include <cstring>
+#include <ostream>
+#include <streambuf>
 
 using namespace simdjson;
 
@@ -981,6 +983,32 @@ namespace error_tests {
     TEST_SUCCEED();
   }
 
+#if SIMDJSON_EXCEPTIONS
+  struct failing_streambuf : std::streambuf {
+    int_type overflow(int_type) override { return traits_type::eof(); }
+    std::streamsize xsputn(const char *, std::streamsize) override { return 0; }
+  };
+
+  bool stream_failure_propagates() {
+    TEST_START();
+    failing_streambuf buffer;
+    std::ostream out(&buffer);
+    out.exceptions(std::ios::badbit);
+    bool caught = false;
+    try { out << simdjson::INCORRECT_TYPE; } catch (const std::ios_base::failure &) { caught = true; }
+    ASSERT_TRUE(caught);
+    out.clear();
+    caught = false;
+    try { out << ondemand::json_type::object; } catch (const std::ios_base::failure &) { caught = true; }
+    ASSERT_TRUE(caught);
+    out.clear();
+    caught = false;
+    try { out << ondemand::number_type::signed_integer; } catch (const std::ios_base::failure &) { caught = true; }
+    ASSERT_TRUE(caught);
+    TEST_SUCCEED();
+  }
+#endif
+
   bool run() {
     return
            use_after_fatal_error() &&
@@ -1018,6 +1046,7 @@ namespace error_tests {
            invalid_type() &&
            simple_error_example_except() &&
            operator_tests() &&
+           stream_failure_propagates() &&
 #endif
            true;
   }

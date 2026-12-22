@@ -1419,8 +1419,8 @@ before the failure are kept and no extra element is added. A `std::unique_ptr<T>
 `std::shared_ptr<T>` is left unchanged (so it stays null if it was null).
 If you never throw, mark your `tag_invoke` function `noexcept`: the `get<T>()` methods then
 remain `noexcept` for your type.
-The `extract_into` methods are always `noexcept`: an exception thrown from a `tag_invoke`
-function that they call ends the program with `std::terminate`.
+The `extract_into` methods are not `noexcept`: an exception thrown from a `tag_invoke`
+function that they call propagates to your `try`/`catch` block.
 
 Exceptions also propagate out of structs deserialized through static reflection (C++26):
 if a member's type has a throwing `tag_invoke`, `get<T>()` for the enclosing struct is
@@ -1688,14 +1688,11 @@ annotation applies. Without such an annotation, a missing key fails with
 its members from the object, and each of its members can also be requested by
 its JSON key.
 
-`extract_into` is `noexcept`. The `deserialize` function of a `with<Adapter>`
-annotation and a `default_from` factory used by `extract_into` must be
-`noexcept`, or compilation fails. This includes the annotations of the
-structures nested in a requested member. A custom `tag_invoke` deserializer (see
-[Use `tag_invoke` for custom types](#2-use-tag_invoke-for-custom-types-c20)) is not
-checked: if one that `extract_into` calls throws, the program ends with
-`std::terminate`. Report errors from such a function with an error code, and
-mark it `noexcept`.
+`extract_into` is not `noexcept`: an exception thrown by a function that it
+calls (the `deserialize` function of a `with<Adapter>` annotation, a
+`default_from` factory, or a custom `tag_invoke` deserializer, see
+[Use `tag_invoke` for custom types](#2-use-tag_invoke-for-custom-types-c20))
+propagates to the caller.
 
 
 

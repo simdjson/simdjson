@@ -233,6 +233,28 @@ inline constexpr auto throwing_predicate = [](int) -> bool {
 struct WithThrowingPredicate {
   [[= simdjson::skip_serializing_if<throwing_predicate>]] int value = 0;
 };
+
+struct throwing_deserialize_adapter {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &, int &) {
+    throw std::runtime_error("adapter failure");
+  }
+};
+
+struct WithThrowingDeserializeAdapter {
+  [[= simdjson::with<throwing_deserialize_adapter>]] int value = 0;
+};
+
+struct ThrowingCustom { int v = 0; };
+
+template <typename ValT>
+simdjson::error_code tag_invoke(simdjson::deserialize_tag, ValT &, ThrowingCustom &) {
+  throw std::runtime_error("tag_invoke failure");
+}
+
+struct WithThrowingCustom {
+  ThrowingCustom custom{};
+  int other = 0;
+};
 #endif // SIMDJSON_EXCEPTIONS
 
 #endif // SIMDJSON_STATIC_REFLECTION
@@ -937,6 +959,35 @@ bool throwing_predicate_test() {
   TEST_SUCCEED();
 }
 
+bool extract_into_exception_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS
+  ondemand::parser parser;
+  auto json = R"({"value":1,"custom":2,"other":3})"_padded;
+  bool caught = false;
+  try {
+    ondemand::document doc = parser.iterate(json);
+    WithThrowingDeserializeAdapter t;
+    simdjson::error_code error = doc.extract_into<"value">(t);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+  caught = false;
+  try {
+    ondemand::document doc = parser.iterate(json);
+    WithThrowingCustom t;
+    simdjson::error_code error = doc.extract_into<"custom">(t);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+#endif
+  TEST_SUCCEED();
+}
+
 bool run_all() {
   return rename_serialize_test()
       && rename_deserialize_test()
@@ -970,7 +1021,8 @@ bool run_all() {
       && deny_unknown_fields_roundtrip_test()
       && transparent_adapter_test()
       && throwing_adapter_test()
-      && throwing_predicate_test();
+      && throwing_predicate_test()
+      && extract_into_exception_test();
 }
 
 } // namespace annotation_tests

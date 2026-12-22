@@ -11,7 +11,7 @@ namespace simdjson {
 namespace SIMDJSON_IMPLEMENTATION {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
