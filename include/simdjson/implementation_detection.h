@@ -51,7 +51,7 @@
 
 #else
 
-#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI2__))
+#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI__) && (__AVX512VBMI2__))
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 1
 #else
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 0
