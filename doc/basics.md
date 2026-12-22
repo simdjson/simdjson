@@ -1636,6 +1636,11 @@ the library looks at a simple structure like `Car` and
 maps it to parsing code. We call the default constructor,
 and then assign values to the public members.
 
+Public base classes participate as well: their public members are read before
+the derived members, in base-clause order and depth first. Non-public bases are
+ignored. A base type repeated in the hierarchy (a diamond) is rejected at
+compile time because its members would accept the same JSON keys.
+
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
 except if the attribute is of a type like `std::optional` (`simdjson::concepts::optional_type`).
@@ -1842,7 +1847,8 @@ With `alias`, deserialization accepts other keys in addition to the regular
 key (serialization always uses the regular key). When the JSON object contains
 more than one of the names of a member, which one is used is unspecified.
 Two members of a structure cannot accept the same key (through `rename`, `alias`,
-`rename_all` or `flatten`): this is a compile-time error.
+`rename_all` or `flatten`, including members inherited from public bases): this is
+a compile-time error.
 
 ```cpp
 struct Profile {
@@ -1926,6 +1932,7 @@ struct [[= simdjson::deny_unknown_fields]] Point {
 
 A structure annotated with `transparent` has exactly one data member (not counting
 `skip` members) and is (de)serialized as that member. It is useful for strong types.
+It cannot have base classes.
 
 ```cpp
 struct [[= simdjson::transparent]] UserId { int64_t value; };

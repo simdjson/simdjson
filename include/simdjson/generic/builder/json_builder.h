@@ -17,6 +17,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 // #include <static_reflection> // for std::define_static_string - header not available yet
 
 namespace simdjson {
@@ -255,6 +256,10 @@ consteval bool reaches() {
 template <class Target, class T, class... Visiting>
 consteval bool members_reach() {
   bool found = false;
+  template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+    using base_type = typename [: std::meta::dealias(std::meta::type_of(base)) :];
+    found = found || reaches<Target, std::remove_cvref_t<base_type>, T, Visiting...>();
+  };
   template for (constexpr auto dm : cached_data_members<T>) {
     if constexpr (is_serialized_member(dm)) {
       found = found || reaches<Target, std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
@@ -339,11 +344,46 @@ template <auto enum_val>
 inline constexpr const char *cached_enum_key = std::define_static_string(
     constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
 
+// Append the JSON keys emitted for `type`, its public bases and flattened members.
+consteval void append_serialized_keys(std::meta::info type, std::vector<std::string_view> &keys) {
+  for (std::meta::info base : simdjson::detail::public_bases_of(type)) {
+    append_serialized_keys(std::meta::dealias(std::meta::type_of(base)), keys);
+  }
+  for (std::meta::info dm : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
+    if (!is_serialized_member(dm)) { continue; }
+    if (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
+      append_serialized_keys(simdjson::detail::flattened_type(dm), keys);
+    } else {
+      keys.push_back(simdjson::detail::json_key_name(dm));
+    }
+  }
+}
+
+template <class T>
+consteval bool serialized_keys_are_distinct() {
+  std::vector<std::string_view> keys;
+  append_serialized_keys(^^T, keys);
+  for (size_t i = 0; i < keys.size(); ++i) {
+    for (size_t j = i + 1; j < keys.size(); ++j) {
+      if (keys[i] == keys[j]) { return false; }
+    }
+  }
+  return true;
+}
+
 // Write the "key":value pairs of the members of t (without the braces), each
-// preceded by a comma unless it is the first one. The members of a member
-// annotated with flatten are written in its place.
+// preceded by a comma unless it is the first one. The public bases and the
+// members of a member annotated with flatten are written in place.
 template <class W, class T>
 simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
+  if constexpr (simdjson::detail::has_public_base_v<T>) {
+    static_assert(serialized_keys_are_distinct<T>(),
+                  "simdjson builder: two members of this structure emit the same JSON key "
+                  "(check rename, alias, rename_all, flatten and base classes)");
+  }
+  template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+    atom_fields(w, t.[:base:], first);
+  };
   // Per-field block: ensure key+value worst case, then write key + value
   // through the writer's local pos. For arithmetic fields, the integer
   // write happens directly via write_uint on w.ptr+w.pos, so pos
@@ -667,6 +707,10 @@ consteval bool is_bounded() {
     return is_bounded<std::remove_cvref_t<std::ranges::range_value_t<T>>, Visiting...>();
   } else {
     bool bounded = true;
+    template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+      using base_type = typename [: std::meta::dealias(std::meta::type_of(base)) :];
+      bounded = bounded && is_bounded<std::remove_cvref_t<base_type>, T, Visiting...>();
+    };
     template for (constexpr auto dm : annotation_detail::cached_data_members<T>) {
       if constexpr (annotation_detail::is_serialized_member(dm)) {
         if constexpr (!annotation_detail::member_has_writer<dm>() ||
@@ -701,6 +745,9 @@ simdjson_really_inline size_t size_bound(const T &t) noexcept;
 template <class T>
 simdjson_really_inline size_t fields_bound(const T &t) noexcept {
   size_t bound = 0;
+  template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+    bound += fields_bound(t.[:base:]);
+  };
   template for (constexpr auto dm : annotation_detail::cached_data_members<T>) {
     if constexpr (annotation_detail::is_serialized_member(dm)) {
       if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
@@ -925,6 +972,9 @@ namespace annotation_detail {
 // flattened member writes all of its members, as atom_fields does.
 template <constevalutil::fixed_string... FieldNames, class T>
 simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first) {
+  template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+    extract_fields<FieldNames...>(w, obj.[:base:], first);
+  };
   static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
   template for (constexpr auto mem : members) {
     if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
@@ -976,6 +1026,11 @@ template<constevalutil::fixed_string... FieldNames, typename T>
 void extract_from(string_builder &b, const T &obj) {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
                 "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
+  if constexpr (simdjson::detail::has_public_base_v<T>) {
+    static_assert(annotation_detail::serialized_keys_are_distinct<T>(),
+                  "simdjson builder: two members of this structure emit the same JSON key "
+                  "(check rename, alias, rename_all, flatten and base classes)");
+  }
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';

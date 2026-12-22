@@ -486,6 +486,11 @@ constexpr bool flattenable_type = user_defined_type<T> && !concepts::string_view
 
 consteval void append_eligible_fields(std::meta::info type, std::vector<std::meta::info> &prefix,
                                       std::vector<std::meta::info> &fields) {
+  for (std::meta::info base : simdjson::detail::public_bases_of(type)) {
+    prefix.push_back(std::meta::reflect_constant(base));
+    append_eligible_fields(std::meta::dealias(std::meta::type_of(base)), prefix, fields);
+    prefix.pop_back();
+  }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!is_eligible_member(mem)) { continue; }
     prefix.push_back(std::meta::reflect_constant(mem));
@@ -574,17 +579,25 @@ consteval std::vector<std::size_t> accepted_key_fields_for_type() {
 template <typename T>
 inline constexpr auto cached_accepted_key_fields = std::define_static_array(accepted_key_fields_for_type<T>());
 
-// True when T or one of its data members carries an annotation. Without
-// annotations the keys are the C++ identifiers: unique by construction and made
-// only of characters that JSON does not escape, so the key checks below can
-// take their fast path.
-template <typename T>
-consteval bool type_has_annotations() {
-  if (!std::meta::annotations_of(^^T).empty()) { return true; }
-  for (std::meta::info mem : std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())) {
+// True when T, a public base, or a data member of either carries an annotation.
+// Without annotations in the public hierarchy the keys are the C++ identifiers:
+// made only of characters that JSON does not escape and with no aliases, so the
+// key checks below can take their fast path. Uniqueness still needs the check
+// for a public base.
+consteval bool type_or_public_bases_have_annotations(std::meta::info type) {
+  if (!std::meta::annotations_of(type).empty()) { return true; }
+  for (std::meta::info base : simdjson::detail::public_bases_of(type)) {
+    if (type_or_public_bases_have_annotations(std::meta::dealias(std::meta::type_of(base)))) { return true; }
+  }
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!std::meta::annotations_of(mem).empty()) { return true; }
   }
   return false;
+}
+
+template <typename T>
+consteval bool type_has_annotations() {
+  return type_or_public_bases_have_annotations(^^T);
 }
 
 template <typename T>
@@ -594,7 +607,7 @@ inline constexpr bool type_has_annotations_v = type_has_annotations<T>();
 // key would have to fill several members: this is reported at compile time.
 template <typename T>
 consteval bool accepted_keys_are_distinct() {
-  if constexpr (!type_has_annotations_v<T>) {
+  if constexpr (!type_has_annotations_v<T> && !simdjson::detail::has_public_base_v<T>) {
     // Member identifiers are unique within a type.
     return true;
   }
@@ -700,10 +713,10 @@ using selector_for = typename [: std::meta::substitute(
 // compile.
 template <typename T>
 consteval bool keys_fit_selector() {
-  if constexpr (!type_has_annotations_v<T>) {
-    // Without annotations the keys are the member identifiers: unique, and
-    // made only of characters the selector accepts. Only its length limits can
-    // reject them.
+  if constexpr (!type_has_annotations_v<T> && !simdjson::detail::has_public_base_v<T>) {
+    // Without annotations or public bases the keys are the member identifiers:
+    // unique, and made only of characters the selector accepts. Only its length
+    // limits can reject them.
     if (cached_eligible_fields<T>.size() > 255) { return false; }
     for (std::meta::info path : cached_eligible_fields<T>) {
       if (std::meta::identifier_of(field_leaf(path)).size() > 63) { return false; }
@@ -892,7 +905,12 @@ consteval bool type_hooks_are_noexcept() {
 // read from `source`, like the other members. A member with aliases is looked up
 // under all of its keys, whichever one was requested.
 template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
-simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false);
+
+// Extract the data members declared directly by T (not inherited ones),
+// recursing into flattened members. `out` may be a base subobject.
+template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
+simdjson_warn_unused simdjson_inline error_code extract_declared_members(Source &source, T &out) noexcept(false) {
   template for (constexpr auto mem : std::define_static_array(
       std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
     if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
@@ -952,6 +970,15 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
   return SUCCESS;
 }
 
+// Public base subobjects are extracted before the members declared by T.
+template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
+simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+  template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
+    SIMDJSON_TRY((extract_members<All, FieldNames...>(source, out.[:base:])));
+  }
+  return extract_declared_members<All, FieldNames...>(source, out);
+}
+
 // Ordered, per-field deserialization: one obj[key] lookup per eligible field
 // (and per alias, until one is found). This is the opt-out path
 // (-DSIMDJSON_DISABLE_KEY_SELECTOR_REFLECTION=1), except for structs with keys
@@ -983,6 +1010,9 @@ simdjson_warn_unused error_code deserialize_struct_ordered(
 // unassignable. Keys of skip_deserializing members are not included: they are
 // unknown keys, as documented.
 consteval void append_unassignable_keys(std::meta::info type, bool all, std::vector<const char *> &keys) {
+  for (std::meta::info base : simdjson::detail::public_bases_of(type)) {
+    append_unassignable_keys(std::meta::dealias(std::meta::type_of(base)), all, keys);
+  }
   for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_tag)
         || simdjson::detail::has_annotation(mem, ^^simdjson::detail::skip_serializing_tag)
