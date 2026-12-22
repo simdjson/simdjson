@@ -758,6 +758,47 @@ namespace document_stream_tests {
         TEST_SUCCEED();
     }
 
+    // A comma_delimited batch that ends inside a string stops before it. When
+    // the last document left in the batch is a scalar after two others, it
+    // used to read as an empty token: get_int64() returned INCORRECT_TYPE.
+    bool comma_delimited_scalar_before_string_at_batch_end() {
+        TEST_START();
+        struct case_t { std::string json; size_t min_batch_size; int64_t numbers[3]; };
+        const std::vector<case_t> cases = {
+            {"101,102,103,\"abcdefghijklmnopqrstuvwxyz\"", 32, {101, 102, 103}},
+            {"[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15],102,103,\"abcdefghijklmnopqrstuvwxyz\"", 38, {0, 102, 103}},
+        };
+        for (const auto &c : cases) {
+            padded_string json(c.json);
+            for (size_t batch_size = c.min_batch_size; batch_size <= json.size(); batch_size++) {
+                ondemand::parser parser;
+                ondemand::document_stream stream;
+                ASSERT_SUCCESS(parser.iterate_many(json, batch_size, stream_format::comma_delimited).get(stream));
+                size_t counter{0};
+                for (auto i = stream.begin(); i != stream.end(); ++i) {
+                    ASSERT_TRUE(counter < 4);
+                    auto doc = *i;
+                    if (counter == 3) {
+                        std::string_view s;
+                        ASSERT_SUCCESS(doc.get_string().get(s));
+                        ASSERT_EQUAL(s, "abcdefghijklmnopqrstuvwxyz");
+                    } else if (c.numbers[counter] != 0) {
+                        int64_t v;
+                        ASSERT_SUCCESS(doc.get_int64().get(v));
+                        ASSERT_EQUAL(v, c.numbers[counter]);
+                    } else {
+                        size_t count;
+                        ASSERT_SUCCESS(doc.count_elements().get(count));
+                        ASSERT_EQUAL(count, 15);
+                    }
+                    counter++;
+                }
+                ASSERT_EQUAL(counter, 4);
+            }
+        }
+        TEST_SUCCEED();
+    }
+
     bool truncated_unclosed_string() {
         TEST_START();
         // The last JSON document is intentionally truncated.
@@ -3624,6 +3665,7 @@ bool run() {
             json_sequence_tests() &&
             truncated_bytes_filtered_formats() &&
             json_sequence_string_record_at_batch_end() &&
+            comma_delimited_scalar_before_string_at_batch_end() &&
             comma_delimited_tests() &&
             stdstring_with_format() &&
             issue2181() &&

@@ -441,6 +441,8 @@ simdjson_warn_unused simdjson_inline error_code scan() {
     }
     parser.n_structural_indexes = new_structural_indexes;
     parser.structural_indexes[parser.n_structural_indexes] = next_batch_start;
+    // As in json_structural_indexer.h: the index past the new end may be stale.
+    parser.structural_indexes[parser.n_structural_indexes + 1] = next_batch_start;
   } else if (partial == stage1_mode::comma_delimited_final) {
     // Comma-delimited: final batch, last document extends to EOF
     if(unclosed_string) { parser.n_structural_indexes--; }

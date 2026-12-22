@@ -497,6 +497,10 @@ simdjson_inline error_code json_structural_indexer::finish(dom_parser_implementa
     }
     parser.n_structural_indexes = new_structural_indexes;
     parser.structural_indexes[parser.n_structural_indexes] = next_batch_start;
+    // The filter dropped root-level commas in place, so the index past the new
+    // end may still be that of the last document. peek_root_length() reads it:
+    // a root scalar ending the batch would then have length zero.
+    parser.structural_indexes[parser.n_structural_indexes + 1] = next_batch_start;
   } else if (partial == stage1_mode::comma_delimited_final) {
     // Comma-delimited: final batch, last document extends to EOF
     if(have_unclosed_string) { parser.n_structural_indexes--; }
