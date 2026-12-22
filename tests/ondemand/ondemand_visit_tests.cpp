@@ -6,6 +6,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace simdjson;
@@ -1158,6 +1159,65 @@ namespace visit_tests {
   }
 #endif
 
+  // Escapes a few bytes apart used to make the 16-byte fallback scanner start
+  // over after every escape. The decoded text has to stay right across blocks.
+  bool closely_spaced_escapes() {
+    TEST_START();
+    ondemand::parser parser;
+    const std::pair<std::string, std::string> patterns[] = {
+      {"a\\n", "a\n"},
+      {"\\\"", "\""},
+      {"\\\\", "\\"},
+      {"\\n", "\n"},
+      {"b\\t", "b\t"},
+    };
+    for (const auto &pattern : patterns) {
+      for (size_t count = 0; count <= 40; count++) {
+        std::string raw;
+        std::string expected;
+        for (size_t i = 0; i < count; i++) {
+          raw += pattern.first;
+          expected += pattern.second;
+        }
+        raw += "Z";
+        expected += "Z";
+        const std::string text = std::string("\"") + raw + "\"";
+        std::string value;
+        {
+          padded_string json(text);
+          ondemand::document doc;
+          ASSERT_SUCCESS(parser.iterate(json).get(doc));
+          ASSERT_SUCCESS(doc.get_string(value));
+          ASSERT_EQUAL(value, expected);
+        }
+        {
+          padded_string json(text);
+          ondemand::document doc;
+          ASSERT_SUCCESS(parser.iterate(json).get(doc));
+          std::string_view wobbly;
+          ASSERT_SUCCESS(doc.get_wobbly_string().get(wobbly));
+          ASSERT_EQUAL(std::string(wobbly), expected);
+        }
+        recorder rec;
+        rec.text('s', expected);
+        std::string events;
+        ASSERT_SUCCESS(visit_text(parser, text, &events));
+        ASSERT_EQUAL(events, rec.out);
+      }
+    }
+    {
+      const std::string text = "\"a\\n\\u0041\\n\"";
+      padded_string json(text);
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(json).get(doc));
+      std::string value;
+      ASSERT_SUCCESS(doc.get_string(value));
+      ASSERT_EQUAL(value, std::string("a\nA\n"));
+    }
+    ASSERT_ERROR(visit_text(parser, "\"a\\n\\x\""), STRING_ERROR);
+    TEST_SUCCEED();
+  }
+
   // Quotes and escapes at every offset of the blocks that the string scanners read. Each is
   // preceded and followed by '#' or ']', the characters one above '"' and '\\'.
   bool string_scanner_boundaries() {
@@ -1229,6 +1289,7 @@ namespace visit_tests {
 #endif
            result_forwarding() &&
            garbage_padding() &&
+           closely_spaced_escapes() &&
            string_scanner_boundaries() &&
            nesting_limit_matches_dom() &&
            deep_siblings_after_stack_spill() &&

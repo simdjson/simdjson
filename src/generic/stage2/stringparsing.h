@@ -187,14 +187,47 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Decode adjacent simple escapes without going back to the scanner.
-        while (src[0] == '\\' && src[1] != 'u') {
-          escape_result = escape_map[src[1]];
-          if (escape_result == 0u) {
-            return nullptr; /* bogus escape value is an error */
+        // A 16-byte scan costs more than it wins when the next escape is a few
+        // bytes away, as in a string of one-character lines (a\n repeated):
+        // each scan then moves only three input bytes. Finish that block here.
+        // Wider kernels only drain escapes that follow immediately, so a long
+        // raw span stays on the block scanner.
+        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
+          while (src < block_end) {
+            const uint8_t c = *src;
+            if (c == '"') {
+              return dst;
+            }
+            if (c == '\\') {
+              if (src[1] == 'u') {
+                do {
+                  if (!handle_unicode_codepoint(&src, &dst, allow_replacement)) {
+                    return nullptr;
+                  }
+                } while (src[0] == '\\' && src[1] == 'u');
+                continue;
+              }
+              escape_result = escape_map[src[1]];
+              if (escape_result == 0u) {
+                return nullptr; /* bogus escape value is an error */
+              }
+              *dst++ = escape_result;
+              src += 2;
+              continue;
+            }
+            *dst++ = *src++;
           }
-          *dst++ = escape_result;
-          src += 2;
+        } else {
+          // Decode adjacent simple escapes without going back to the scanner.
+          while (src[0] == '\\' && src[1] != 'u') {
+            escape_result = escape_map[src[1]];
+            if (escape_result == 0u) {
+              return nullptr; /* bogus escape value is an error */
+            }
+            *dst++ = escape_result;
+            src += 2;
+          }
         }
       }
     } else {
@@ -256,6 +289,43 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
+        // Same as parse_string: finish a 16-byte block in place. See there.
+        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
+          while (src < block_end) {
+            const uint8_t c = *src;
+            if (c == '"') {
+              return dst;
+            }
+            if (c == '\\') {
+              if (src[1] == 'u') {
+                do {
+                  if (!handle_unicode_codepoint(&src, &dst, allow_replacement)) {
+                    return nullptr;
+                  }
+                } while (src[0] == '\\' && src[1] == 'u');
+                continue;
+              }
+              escape_result = escape_map[src[1]];
+              if (escape_result == 0u) {
+                return nullptr;
+              }
+              *dst++ = escape_result;
+              src += 2;
+              continue;
+            }
+            *dst++ = *src++;
+          }
+        } else {
+          while (src[0] == '\\' && src[1] != 'u') {
+            escape_result = escape_map[src[1]];
+            if (escape_result == 0u) {
+              return nullptr;
+            }
+            *dst++ = escape_result;
+            src += 2;
+          }
+        }
       }
     } else {
       src += backslash_and_quote::BYTES_PROCESSED;
@@ -313,14 +383,43 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Decode adjacent simple escapes without going back to the scanner.
-        while (src[0] == '\\' && src[1] != 'u') {
-          escape_result = escape_map[src[1]];
-          if (escape_result == 0u) {
-            return nullptr; /* bogus escape value is an error */
+        // Same as parse_string: finish a 16-byte block in place. See there.
+        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
+          while (src < block_end) {
+            const uint8_t c = *src;
+            if (c == '"') {
+              return dst;
+            }
+            if (c == '\\') {
+              if (src[1] == 'u') {
+                do {
+                  if (!handle_unicode_codepoint_wobbly(&src, &dst)) {
+                    return nullptr;
+                  }
+                } while (src[0] == '\\' && src[1] == 'u');
+                continue;
+              }
+              escape_result = escape_map[src[1]];
+              if (escape_result == 0u) {
+                return nullptr; /* bogus escape value is an error */
+              }
+              *dst++ = escape_result;
+              src += 2;
+              continue;
+            }
+            *dst++ = *src++;
           }
-          *dst++ = escape_result;
-          src += 2;
+        } else {
+          // Decode adjacent simple escapes without going back to the scanner.
+          while (src[0] == '\\' && src[1] != 'u') {
+            escape_result = escape_map[src[1]];
+            if (escape_result == 0u) {
+              return nullptr; /* bogus escape value is an error */
+            }
+            *dst++ = escape_result;
+            src += 2;
+          }
         }
       }
     } else {
