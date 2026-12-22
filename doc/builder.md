@@ -312,7 +312,8 @@ and any corresponding key in the input JSON is ignored.
 
 Public base classes are serialized before the derived members, in base-clause
 order and depth first. Non-public bases are not serialized, and a base type
-repeated in the hierarchy (a diamond) is rejected at compile time.
+repeated in the hierarchy (a diamond) is rejected at compile time when its
+members would emit the same JSON key.
 
 Other annotations, modelled after the Rust serde library, affect serialization:
 

@@ -1639,7 +1639,7 @@ and then assign values to the public members.
 Public base classes participate as well: their public members are read before
 the derived members, in base-clause order and depth first. Non-public bases are
 ignored. A base type repeated in the hierarchy (a diamond) is rejected at
-compile time because its members would accept the same JSON keys.
+compile time when its members would accept the same JSON keys.
 
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),

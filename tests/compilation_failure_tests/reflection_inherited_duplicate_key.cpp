@@ -20,5 +20,7 @@ struct derived : base {
 int main() {
   derived d{};
   std::string out;
-  return builder::to_json(d, out) == SUCCESS ? 0 : 1;
+  if (builder::to_json(d, out) != SUCCESS) { return 1; }
+  if (simdjson::extract_from<"x">(d).get(out) != SUCCESS) { return 1; }
+  return 0;
 }

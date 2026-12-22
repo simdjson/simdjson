@@ -409,12 +409,7 @@ template <typename T>
 inline constexpr auto cached_public_bases = std::define_static_array(public_bases_of(^^T));
 
 template <typename T>
-consteval bool has_public_base() {
-  return !public_bases_of(^^T).empty();
-}
-
-template <typename T>
-inline constexpr bool has_public_base_v = has_public_base<T>();
+inline constexpr bool has_public_base_v = cached_public_bases<T>.size() != 0;
 
 // Append the names that extract_into (deserializing) or extract_from accept for
 // the extractable members of `type` and its public bases: the JSON keys and

@@ -236,7 +236,7 @@ bool inherited_annotations_test() {
   ASSERT_SUCCESS(simdjson::to_json(renamed).get(out));
   ASSERT_EQUAL(out, R"({"base_id":1,"name":"n","derived_id":2})");
   RenamedDerived parsed;
-  ASSERT_SUCCESS(parse_as(R"({"derived_id":2,"label":"l","base_id":1})", parsed));
+  ASSERT_SUCCESS(parse_as(R"({"derived_id":2,"label":"l","base_id":1,"cache":123})", parsed));
   ASSERT_EQUAL(parsed.id, 1);
   ASSERT_EQUAL(parsed.name, "l");
   ASSERT_EQUAL(parsed.cache, 0);

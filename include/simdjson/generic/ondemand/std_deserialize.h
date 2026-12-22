@@ -973,6 +973,9 @@ simdjson_warn_unused simdjson_inline error_code extract_declared_members(Source 
 // Public base subobjects are extracted before the members declared by T.
 template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
 simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+  static_assert(accepted_keys_are_distinct<T>(),
+                "two members of this structure accept the same JSON key "
+                "(check rename, alias, rename_all, flatten and base classes)");
   template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
     SIMDJSON_TRY((extract_members<All, FieldNames...>(source, out.[:base:])));
   }
@@ -1117,8 +1120,8 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
     }
   } else {
   static_assert(key_selector_reflection_detail::accepted_keys_are_distinct<T>(),
-                "two members of this structure accept the same JSON key (check rename, alias, "
-                "rename_all and flatten)");
+                "two members of this structure accept the same JSON key "
+                "(check rename, alias, rename_all, flatten and base classes)");
   SIMDJSON_IMPLEMENTATION::ondemand::object obj;
   if constexpr (std::is_same_v<std::remove_cvref_t<ValT>, SIMDJSON_IMPLEMENTATION::ondemand::object>) {
     obj = val;

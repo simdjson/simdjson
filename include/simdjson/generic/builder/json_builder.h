@@ -352,7 +352,10 @@ consteval void append_serialized_keys(std::meta::info type, std::vector<std::str
   for (std::meta::info dm : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
     if (!is_serialized_member(dm)) { continue; }
     if (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
-      append_serialized_keys(simdjson::detail::flattened_type(dm), keys);
+      std::meta::info flattened = simdjson::detail::flattened_type(dm);
+      if (std::meta::extract<bool>(std::meta::substitute(^^flattenable_type, {flattened}))) {
+        append_serialized_keys(flattened, keys);
+      }
     } else {
       keys.push_back(simdjson::detail::json_key_name(dm));
     }
@@ -376,11 +379,9 @@ consteval bool serialized_keys_are_distinct() {
 // members of a member annotated with flatten are written in place.
 template <class W, class T>
 simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
-  if constexpr (simdjson::detail::has_public_base_v<T>) {
-    static_assert(serialized_keys_are_distinct<T>(),
-                  "simdjson builder: two members of this structure emit the same JSON key "
-                  "(check rename, alias, rename_all, flatten and base classes)");
-  }
+  static_assert(serialized_keys_are_distinct<T>(),
+                "simdjson builder: two members of this structure emit the same JSON key "
+                "(check rename, rename_all, flatten and base classes)");
   template for (constexpr auto base : simdjson::detail::cached_public_bases<T>) {
     atom_fields(w, t.[:base:], first);
   };
@@ -1026,11 +1027,9 @@ template<constevalutil::fixed_string... FieldNames, typename T>
 void extract_from(string_builder &b, const T &obj) {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
                 "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
-  if constexpr (simdjson::detail::has_public_base_v<T>) {
-    static_assert(annotation_detail::serialized_keys_are_distinct<T>(),
-                  "simdjson builder: two members of this structure emit the same JSON key "
-                  "(check rename, alias, rename_all, flatten and base classes)");
-  }
+  static_assert(annotation_detail::serialized_keys_are_distinct<T>(),
+                "simdjson builder: two members of this structure emit the same JSON key "
+                "(check rename, rename_all, flatten and base classes)");
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';
