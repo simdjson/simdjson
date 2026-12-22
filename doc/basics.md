@@ -1877,6 +1877,9 @@ struct Counter {
 };
 ```
 
+The predicate must not throw: serialization may call it where an exception
+cannot propagate, and an exception from it can terminate the program.
+
 ##### Default values
 
 By default, every member (except `std::optional` members) must be present in the JSON
