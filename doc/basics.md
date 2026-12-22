@@ -1877,6 +1877,12 @@ struct Counter {
 };
 ```
 
+When `SIMDJSON_EXCEPTIONS` is on, a throw from the predicate reaches the caller.
+When it is off, the predicate must not throw. Serialization still calls it from
+a `noexcept` function, and an exception terminates the program. That includes a
+build which leaves compiler exceptions enabled and sets `SIMDJSON_EXCEPTIONS`
+to 0.
+
 ##### Default values
 
 By default, every member (except `std::optional` members) must be present in the JSON
