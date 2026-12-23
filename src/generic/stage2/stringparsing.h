@@ -234,6 +234,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
       }
       SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
         if (!decode_nearby_escapes<false, false>(src, dst, allow_replacement, nullptr)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
@@ -297,6 +298,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
       }
       SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
         if (!decode_nearby_escapes<false, true>(src, dst, allow_replacement, buf_end)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       src += backslash_and_quote::BYTES_PROCESSED;
@@ -366,6 +368,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
       }
       SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
         if (!decode_nearby_escapes<true, false>(src, dst, false, nullptr)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
