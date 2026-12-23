@@ -240,6 +240,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
