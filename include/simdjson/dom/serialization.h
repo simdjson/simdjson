@@ -120,7 +120,7 @@ protected:
 
     /** Makes room for n more bytes and returns where they go. **/
     simdjson_inline char *reserve(size_t n) {
-      if (capacity - size < n) {
+      if (simdjson_unlikely(capacity - size < n)) {
         grow(size + n < capacity * 2 ? capacity * 2 : size + n);
       }
       return buffer + size;

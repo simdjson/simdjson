@@ -116,6 +116,23 @@ bool integer_test() {
       return false;
     }
   }
+  // Leave just under, exactly, and just over the integer reservations
+  // (20 or 21 bytes) in both the inline and the first heap buffer.
+  for (size_t capacity : {64, 128}) {
+    for (size_t remaining = 19; remaining <= 22; remaining++) {
+      const size_t offset = capacity - remaining;
+      std::string prefix = offset % 2 ? "[0," : "[10,";
+      while (prefix.size() < offset) { prefix += "0,"; }
+      for (const auto &number : numbers) {
+        const std::string json = prefix + number + "]";
+        simdjson::dom::element doc;
+        if (parser.parse(json).get(doc) || simdjson::minify(doc) != json) {
+          std::cerr << "integer boundary mismatch: " << json << std::endl;
+          return false;
+        }
+      }
+    }
+  }
   // All of them in one array: each number follows the bytes of another.
   std::string all("[");
   for (const std::string &number : numbers) {

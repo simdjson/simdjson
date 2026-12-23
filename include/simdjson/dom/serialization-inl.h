@@ -87,17 +87,16 @@ namespace internal {
 
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(uint64_t x) {
-  simdjson_indeterminate char number_buffer[24];
-  chars(number_buffer + 1, write_uint(number_buffer + 1, x));
+  buffer.set_end(write_uint(buffer.reserve(20), x));
 }
 
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(int64_t x) {
-  simdjson_indeterminate char number_buffer[24];
+  // Reserve space for the optional sign and the 20 bytes write_uint requires.
+  char *out = buffer.reserve(21);
+  *out = '-';
   // 0 - uint64_t(x) is the magnitude, also for INT64_MIN.
-  char *end = write_uint(number_buffer + 1, x < 0 ? 0 - uint64_t(x) : uint64_t(x));
-  number_buffer[0] = '-';
-  chars(number_buffer + (x >= 0), end);
+  buffer.set_end(write_uint(out + (x < 0), x < 0 ? 0 - uint64_t(x) : uint64_t(x)));
 }
 
 template <class formatter>
