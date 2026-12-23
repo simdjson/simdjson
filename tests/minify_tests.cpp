@@ -85,6 +85,22 @@ bool minify_test() {
 // unchanged from minify.
 bool integer_test() {
   std::cout << "Running " << __func__ << std::endl;
+  // A short final integer should not force the formatter off its inline buffer.
+  simdjson::internal::mini_formatter formatter;
+  const std::string record = R"({"id":1234567890123456789,"ts":1700000000,"n":[)";
+  formatter.chars(record.data(), record.data() + record.size());
+  const char *before = formatter.str().data();
+  formatter.number(int64_t(7));
+  formatter.comma();
+  formatter.number(int64_t(-8));
+  formatter.comma();
+  formatter.number(uint64_t(9));
+  formatter.end_array();
+  formatter.end_object();
+  if (formatter.str().data() != before || formatter.str() != record + "7,-8,9]}") {
+    std::cerr << "short trailing integers should fit inline" << std::endl;
+    return false;
+  }
   std::vector<std::string> numbers = {"0", "-1", "-9223372036854775808",
                                       "9223372036854775807",
                                       "18446744073709551615"};

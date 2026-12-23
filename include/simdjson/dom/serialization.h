@@ -70,6 +70,9 @@ public:
     static_cast<formatter *>(this)->print_space();
   }
 
+private:
+  inline void append_integer_slow(uint64_t magnitude, bool negative);
+
 protected:
   // implementation details (subject to change)
   /** Backing buffer **/
@@ -118,9 +121,11 @@ protected:
       size = new_size;
     }
 
+    simdjson_inline size_t remaining() const { return capacity - size; }
+
     /** Makes room for n more bytes and returns where they go. **/
     simdjson_inline char *reserve(size_t n) {
-      if (simdjson_unlikely(capacity - size < n)) {
+      if (simdjson_unlikely(remaining() < n)) {
         grow(size + n < capacity * 2 ? capacity * 2 : size + n);
       }
       return buffer + size;
