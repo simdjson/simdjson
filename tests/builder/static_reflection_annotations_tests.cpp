@@ -225,6 +225,14 @@ struct throwing_adapter {
 struct WithThrowingAdapter {
   [[= simdjson::with<throwing_adapter>]] int value = 0;
 };
+
+inline constexpr auto throwing_predicate = [](int) -> bool {
+  throw std::runtime_error("predicate failure");
+};
+
+struct WithThrowingPredicate {
+  [[= simdjson::skip_serializing_if<throwing_predicate>]] int value = 0;
+};
 #endif // SIMDJSON_EXCEPTIONS
 
 #endif // SIMDJSON_STATIC_REFLECTION
@@ -903,6 +911,32 @@ bool throwing_adapter_test() {
   TEST_SUCCEED();
 }
 
+bool throwing_predicate_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS
+  WithThrowingPredicate t;
+  bool caught = false;
+  std::string out = "previous";
+  try {
+    simdjson::error_code error = simdjson::to_json(t, out);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+  ASSERT_TRUE(out.empty());
+  caught = false;
+  try {
+    simdjson::error_code error = simdjson::to_json(t).get(out);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+#endif
+  TEST_SUCCEED();
+}
+
 bool run_all() {
   return rename_serialize_test()
       && rename_deserialize_test()
@@ -935,7 +969,8 @@ bool run_all() {
       && escaped_keys_test()
       && deny_unknown_fields_roundtrip_test()
       && transparent_adapter_test()
-      && throwing_adapter_test();
+      && throwing_adapter_test()
+      && throwing_predicate_test();
 }
 
 } // namespace annotation_tests

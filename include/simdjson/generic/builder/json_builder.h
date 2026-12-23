@@ -11,6 +11,7 @@
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -886,16 +887,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {

@@ -157,8 +157,9 @@ inline constexpr detail::skip_deserializing_tag skip_deserializing{};
 
 // Usage: [[= simdjson::skip_serializing_if<simdjson::is_none>]] std::optional<int> x;
 // The predicate is called with the member value; when it returns true, the key
-// is omitted from the output. The predicate must not throw: an exception from
-// it can terminate the program.
+// is omitted from the output. When SIMDJSON_EXCEPTIONS is off the predicate
+// must not throw: it is called from a noexcept function, and an exception
+// terminates the program. When exceptions are on, a throw reaches the caller.
 template <auto Predicate>
 inline constexpr detail::skip_serializing_if_t<Predicate> skip_serializing_if{};
 

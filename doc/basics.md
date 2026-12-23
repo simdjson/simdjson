@@ -1877,8 +1877,11 @@ struct Counter {
 };
 ```
 
-The predicate must not throw: serialization may call it where an exception
-cannot propagate, and an exception from it can terminate the program.
+When `SIMDJSON_EXCEPTIONS` is on, a throw from the predicate reaches the caller.
+When it is off, the predicate must not throw. Serialization still calls it from
+a `noexcept` function, and an exception terminates the program. That includes a
+build which leaves compiler exceptions enabled and sets `SIMDJSON_EXCEPTIONS`
+to 0.
 
 ##### Default values
 
