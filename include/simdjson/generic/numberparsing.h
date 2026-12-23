@@ -624,8 +624,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -636,15 +636,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
