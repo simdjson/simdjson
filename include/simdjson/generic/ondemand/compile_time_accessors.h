@@ -215,11 +215,7 @@ private:
       constexpr std::string_view field_name = std::get<0>(field_info);
       constexpr std::size_t next_pos = std::get<1>(field_info);
 
-      auto obj_result = current.get_object();
-      if (obj_result.error()) return obj_result.error();
-
-      auto obj = obj_result.value_unsafe();
-      auto next_value = obj.find_field_unordered(field_name);
+      auto next_value = current.get_object().find_field_unordered(field_name);
 
       return access_impl<next_pos>(next_value);
 
@@ -231,22 +227,14 @@ private:
       if constexpr (is_field) {
         constexpr std::string_view field_name = std::get<1>(bracket_info);
 
-        auto obj_result = current.get_object();
-        if (obj_result.error()) return obj_result.error();
-
-        auto obj = obj_result.value_unsafe();
-        auto next_value = obj.find_field_unordered(field_name);
+        auto next_value = current.get_object().find_field_unordered(field_name);
 
         return access_impl<next_pos>(next_value);
 
       } else {
         constexpr std::size_t index = std::get<3>(bracket_info);
 
-        auto arr_result = current.get_array();
-        if (arr_result.error()) return arr_result.error();
-
-        auto arr = arr_result.value_unsafe();
-        auto next_value = arr.at(index);
+        auto next_value = current.get_array().at(index);
 
         return access_impl<next_pos>(next_value);
       }
@@ -487,6 +475,15 @@ struct json_pointer_parser {
     return result;
   }
 
+  // Same as pointer_str.find('/', pos), which GCC does not accept in a constant
+  // expression with -fsanitize=undefined.
+  static consteval std::size_t find_slash(std::size_t pos) {
+    for (; pos < pointer_str.size(); ++pos) {
+      if (pointer_str[pos] == '/') { return pos; }
+    }
+    return std::string_view::npos;
+  }
+
   // Count tokens in pointer
   static consteval std::size_t count_tokens() {
     if (pointer_str.empty() || pointer_str == "/") return 0;
@@ -496,7 +493,7 @@ struct json_pointer_parser {
 
     while (pos < pointer_str.size()) {
       ++count;
-      std::size_t next_slash = pointer_str.find('/', pos);
+      std::size_t next_slash = find_slash(pos);
       if (next_slash == std::string_view::npos) break;
       pos = next_slash + 1;
     }
@@ -510,12 +507,12 @@ struct json_pointer_parser {
     std::size_t current_token = 0;
 
     while (current_token < token_index) {
-      std::size_t next_slash = pointer_str.find('/', pos);
+      std::size_t next_slash = find_slash(pos);
       pos = next_slash + 1;
       ++current_token;
     }
 
-    std::size_t token_end = pointer_str.find('/', pos);
+    std::size_t token_end = find_slash(pos);
     if (token_end == std::string_view::npos) token_end = pointer_str.size();
 
     return pointer_str.substr(pos, token_end - pos);
@@ -540,7 +537,7 @@ struct pointer_accessor {
 
     while (pos < pointer_view.size()) {
       // Extract token up to next /
-      std::size_t token_end = pointer_view.find('/', pos);
+      std::size_t token_end = parser::find_slash(pos);
       if (token_end == std::string_view::npos) token_end = pointer_view.size();
 
       std::string_view token = pointer_view.substr(pos, token_end - pos);
@@ -581,12 +578,10 @@ struct pointer_accessor {
 
       if constexpr (parser::is_numeric(token)) {
         constexpr std::size_t index = parser::parse_index(token);
-        auto arr = current.get_array().value_unsafe();
-        auto next_value = arr.at(index);
+        auto next_value = current.get_array().at(index);
         return access_impl<TokenIndex + 1>(next_value);
       } else {
-        auto obj = current.get_object().value_unsafe();
-        auto next_value = obj.find_field_unordered(token);
+        auto next_value = current.get_object().find_field_unordered(token);
         return access_impl<TokenIndex + 1>(next_value);
       }
     }
@@ -638,7 +633,7 @@ private:
     std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
 
     while (pos < pointer_view.size()) {
-      std::size_t token_end = pointer_view.find('/', pos);
+      std::size_t token_end = parser::find_slash(pos);
       if (token_end == std::string_view::npos) token_end = pointer_view.size();
 
       std::string_view token = pointer_view.substr(pos, token_end - pos);

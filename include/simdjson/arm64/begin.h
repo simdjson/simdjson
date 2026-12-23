@@ -8,3 +8,4 @@
 #include "simdjson/arm64/stringparsing_defs.h"
 
 #define SIMDJSON_SKIP_BACKSLASH_SHORT_CIRCUIT 1
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1

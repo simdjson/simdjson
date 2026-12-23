@@ -52,6 +52,26 @@ if (SIMDJSON_EXCEPTIONS)
   endif()
 endif()
 
+# A padded_input may point into its std::string argument, so it must reject a
+# temporary. We match "deleted" so that the test cannot pass because of some
+# unrelated error.
+add_dual_compile_test(dangling_padded_input_stdstring)
+set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY WILL_FAIL FALSE)
+set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
+
+# An array, object or value taken from the temporary returned by simdjson::from
+# would point into a destroyed document. simdjson::from needs C++20; we match
+# "deleted" so that the test cannot pass because of some unrelated error.
+if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
+  foreach(name dangling_from_array dangling_from_get)
+    add_dual_compile_test(${name})
+    target_compile_features(${name}_should_compile PRIVATE cxx_std_20)
+    target_compile_features(${name}_should_not_compile PRIVATE cxx_std_20)
+    set_property(TEST ${name}_should_not_compile PROPERTY WILL_FAIL FALSE)
+    set_property(TEST ${name}_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
+  endforeach()
+endif()
+
 # string_builder::append() must reject 128-bit integers rather than truncate
 # them. We match "deleted" in the compiler output so that the test cannot pass
 # because of some unrelated error.
@@ -68,6 +88,12 @@ if(SIMDJSON_HAS_INT128)
     set_property(TEST ${TEST_NAME}_should_not_compile PROPERTY WILL_FAIL FALSE)
     set_property(TEST ${TEST_NAME}_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
   endforeach()
+  # The range overloads of append() exist only from C++20.
+  if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20)
+    add_dual_compile_test(string_builder_append_int128_range)
+    set_property(TEST string_builder_append_int128_range_should_not_compile PROPERTY WILL_FAIL FALSE)
+    set_property(TEST string_builder_append_int128_range_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
+  endif()
 endif()
 
 # key_selector enforces a 63-character key-length limit at compile time. This
@@ -95,4 +121,66 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
     set_property(TEST to_json_int128_should_not_compile PROPERTY WILL_FAIL FALSE)
     set_property(TEST to_json_int128_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "Integers wider than 64 bits are not supported")
   endif()
+
+  # A member without a writer must be named in the error.
+  add_dual_compile_test(to_json_unsupported_member)
+  set_property(TEST to_json_unsupported_member_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST to_json_unsupported_member_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "no JSON writer for member inner::p of type int")
+
+  # Misused annotations must fail to compile with a message that names the
+  # problem: the text of std::meta::exception with exceptions, the name of the
+  # function that stops the constant evaluation without them.
+  add_dual_compile_test(annotation_flatten_reference)
+  set_property(TEST annotation_flatten_reference_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_flatten_reference_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member that is not a reference|flatten_requires_a_member_that_is_not_a_reference")
+  add_dual_compile_test(annotation_flatten_non_class)
+  set_property(TEST annotation_flatten_non_class_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_flatten_non_class_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member of class type|flatten_requires_a_member_of_class_type")
+  add_dual_compile_test(annotation_transparent_two_members)
+  set_property(TEST annotation_transparent_two_members_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_transparent_two_members_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires exactly one data member|transparent_requires_exactly_one_data_member")
+  add_dual_compile_test(annotation_flatten_container)
+  set_property(TEST annotation_flatten_container_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_flatten_container_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member whose type is a structure|flatten_requires_a_member_deserialized_member_by_member")
+
+  # A field name that matches no member of the structure (after rename and
+  # alias) must fail to compile instead of being silently skipped.
+  add_dual_compile_test(extract_into_unknown_field)
+  set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into: a requested field name does not match")
+  add_dual_compile_test(extract_from_unknown_field)
+  set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_from_unknown_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_from: a requested field name does not match")
+  # A skipped member cannot be requested, even under its own name.
+  add_dual_compile_test(extract_skipped_field)
+  set_property(TEST extract_skipped_field_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_skipped_field_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_(into|from): a requested field name does not match")
+  # extract_into is noexcept: a with<Adapter> deserialize function that may
+  # throw must fail to compile.
+  add_dual_compile_test(extract_into_throwing_adapter)
+  set_property(TEST extract_into_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into is noexcept")
+  # The same applies to the structures nested in a requested member.
+  add_dual_compile_test(extract_into_nested_throwing_adapter)
+  set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_nested_throwing_adapter_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "extract_into is noexcept")
+  # A flattened member must be a structure read or written member by member.
+  add_dual_compile_test(extract_into_flatten_string)
+  set_property(TEST extract_into_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_into_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member whose type is a structure deserialized")
+  add_dual_compile_test(extract_from_flatten_string)
+  set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "flatten requires a member whose type is a structure serialized")
 endif()

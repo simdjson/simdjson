@@ -14,7 +14,6 @@ struct json_character_block {
 
   simdjson_inline uint64_t whitespace() const noexcept { return _whitespace; }
   simdjson_inline uint64_t op() const noexcept { return _op; }
-  simdjson_inline uint64_t scalar() const noexcept { return ~(op() | whitespace()); }
 
   uint64_t _whitespace;
   uint64_t _op;

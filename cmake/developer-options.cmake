@@ -18,6 +18,11 @@ if(SIMDJSON_SANITIZE_UNDEFINED)
   add_link_options(-fsanitize=undefined -fno-sanitize-recover=all)
 endif()
 
+# The sanitizers use gold with GCC when it is there. Some systems do not have it
+# (e.g., the gcc:16 container).
+find_program(SIMDJSON_GOLD_LINKER NAMES ld.gold)
+mark_as_advanced(SIMDJSON_GOLD_LINKER)
+
 option(SIMDJSON_SANITIZE "Sanitize addresses" OFF)
 if(SIMDJSON_SANITIZE)
   if(CMAKE_CXX_COMPILER_ID STREQUAL "AppleClang")
@@ -33,7 +38,9 @@ undefined behavior.")
         -fsanitize=address -fno-omit-frame-pointer -fno-sanitize-recover=all
     )
   elseif (CMAKE_CXX_COMPILER_ID STREQUAL "MSVC")
-    add_compile_options(-fsanitize=address)
+    add_compile_options(-fsanitize=address /Z7)
+    add_compile_definitions(_DISABLE_STRING_ANNOTATION)
+    add_link_options(/DEBUG)
     link_libraries(-fsanitize=address)
   else()
     message(
@@ -51,7 +58,7 @@ undefined behavior.")
   endif()
 
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
@@ -67,7 +74,7 @@ if(SIMDJSON_SANITIZE_MEMORY)
       -fsanitize=memory -fno-sanitize-recover=all
   )
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
@@ -83,7 +90,7 @@ and the undefined-behavior sanitizer.")
   )
 
   # Ubuntu bug for GCC 5.0+ (safe for all versions)
-  if(CMAKE_COMPILER_IS_GNUCC)
+  if(CMAKE_COMPILER_IS_GNUCC AND SIMDJSON_GOLD_LINKER)
     link_libraries(-fuse-ld=gold)
   endif()
 endif()
@@ -172,7 +179,9 @@ else()
       -Werror -Wall -Wextra -Weffc++ -Wsign-compare -Wshadow -Wwrite-strings
       -Wpointer-arith -Winit-self -Wconversion -Wno-sign-conversion
   )
-  if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20)
+  # With static reflection the C++26 mode comes from -std=c++26, not from
+  # CMAKE_CXX_STANDARD, so check both.
+  if(CMAKE_CXX_STANDARD VERSION_GREATER_EQUAL 20 OR SIMDJSON_STATIC_REFLECTION_ENABLED)
     target_compile_options(simdjson-internal-flags INTERFACE -Wctad-maybe-unsupported)
   endif()
   if(NOT SIMDJSON_EXCEPTIONS)

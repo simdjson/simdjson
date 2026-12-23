@@ -11,6 +11,7 @@
 
 #include <concepts>
 #include <limits>
+#include <type_traits>
 #if SIMDJSON_STATIC_REFLECTION
 #include <meta>
 #include <vector>
@@ -138,6 +139,15 @@ concept deserialize_in_place =
     !std::is_trivially_copyable_v<typename T::value_type> &&
     (sizeof(typename T::value_type) > 32 || concepts::constructible_from_string_view<typename T::value_type>);
 
+// A container with try_emplace_back, such as std::inplace_vector, has a fixed
+// capacity and throws when it is exceeded.
+template <typename T>
+concept fixed_capacity = requires(T &c, typename T::value_type &&v) {
+  c.try_emplace_back(std::move(v));
+  { c.size() } -> std::convertible_to<size_t>;
+  { c.max_size() } -> std::convertible_to<size_t>;
+};
+
 // Removes the last element of the container on destruction while armed.
 template <typename T>
 struct pop_back_guard {
@@ -183,6 +193,17 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
   }
 
   if constexpr (std::is_same_v<T, std::vector<value_type>> && !std::is_same_v<value_type, bool>) {
+    // Avoid touching thread-local scratch storage for empty arrays. The inner
+    // scope releases array_iterator before the main loop under
+    // SIMDJSON_DEVELOPMENT_CHECKS.
+    {
+      auto it = arr.begin();
+      SIMDJSON_TRY(it.error());
+      auto end = arr.end();
+      if (it == end) {
+        return SUCCESS;
+      }
+    }
     // Collect the elements in a per-thread scratch vector that keeps its
     // capacity from call to call, then move them into out after reserving the
     // exact size: out is allocated once instead of being regrown. A nested
@@ -220,14 +241,30 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
         SIMDJSON_TRY(v.get<value_type>(scratch.elements.emplace_back()));
         release.parsed++;
       }
-      out.reserve(release.parsed);
-      release.complete = true;
-      for (auto &e : scratch.elements) { out.emplace_back(std::move(e)); }
+      if constexpr (std::is_trivially_copyable_v<value_type>) {
+        out.assign(scratch.elements.begin(), scratch.elements.end());
+        release.complete = true;
+      } else if (sizeof(value_type) <= 32 && scratch.elements.capacity() / 2 < release.parsed) {
+        // Hand the buffer over only when it is at least half full, so that out
+        // does not keep the capacity of an earlier, larger array. Swapping
+        // large structs is slower than moving them (recipe_book benchmark).
+        size_t const capacity = scratch.elements.capacity();
+        out.swap(scratch.elements);
+        release.complete = true;
+        if (capacity * sizeof(value_type) <= (1 << 20)) { scratch.elements.reserve(capacity); }
+      } else {
+        out.reserve(release.parsed);
+        release.complete = true;
+        for (auto &e : scratch.elements) { out.emplace_back(std::move(e)); }
+      }
       return SUCCESS;
     }
   }
   if constexpr (details::deserialize_in_place<T>) {
     for (auto v : arr) {
+      if constexpr (details::fixed_capacity<T>) {
+        if (out.size() >= out.max_size()) { return CAPACITY; }
+      }
       auto &slot = concepts::emplace_one(out);
       // An error or an exception (a user tag_invoke may throw) must not leave
       // a partially deserialized element behind.
@@ -239,6 +276,9 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
     for (auto v : arr) {
       // Deserialize into a temporary first: an error or an exception (a user
       // tag_invoke may throw) must not leave a default-constructed element behind.
+      if constexpr (details::fixed_capacity<T>) {
+        if (out.size() >= out.max_size()) { return CAPACITY; }
+      }
       value_type temp;
       if (auto const err = v.get<value_type>(temp); err) {
         return err;
@@ -452,7 +492,11 @@ consteval void append_eligible_fields(std::meta::info type, std::vector<std::met
     if (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
       std::meta::info flattened = simdjson::detail::flattened_type(mem);
       if (!std::meta::extract<bool>(std::meta::substitute(^^flattenable_type, {flattened}))) {
+#if defined(__cpp_exceptions)
         throw std::meta::exception(u8"simdjson::flatten requires a member whose type is a structure deserialized member by member", mem);
+#else
+        simdjson::detail::flatten_requires_a_member_deserialized_member_by_member();
+#endif
       }
       append_eligible_fields(flattened, prefix, fields);
     } else {
@@ -477,13 +521,16 @@ consteval std::meta::info field_leaf(std::meta::info path) {
   return std::meta::extract<std::meta::info>(std::meta::template_arguments_of(path).back());
 }
 
+template <typename T>
+inline constexpr auto cached_eligible_fields = std::define_static_array(eligible_fields(^^T));
+
 // Number of fields that participate in deserialization. A class can have zero
 // eligible fields (e.g. std::chrono::time_point, whose only data member is
 // private): an empty key_selector cannot be built, so the tag_invoke below
 // special-cases this count.
 template <typename T>
 consteval std::size_t eligible_field_count() {
-  return eligible_fields(^^T).size();
+  return cached_eligible_fields<T>.size();
 }
 
 // The keys accepted for a member (or an enumerator): its JSON key followed by its
@@ -498,31 +545,60 @@ consteval std::vector<const char *> accepted_keys_of(std::meta::info entity) {
   return keys;
 }
 
-// Every key accepted for T: the eligible fields in order, each followed by its
+// Every key accepted for T, in field order: each eligible field followed by its
 // aliases. This is the key list of T's key_selector.
-consteval std::vector<const char *> accepted_keys(std::meta::info type) {
+template <typename T>
+consteval std::vector<const char *> accepted_keys_for_type() {
   std::vector<const char *> keys;
-  for (std::meta::info path : eligible_fields(type)) {
+  for (std::meta::info path : cached_eligible_fields<T>) {
     for (const char *key : accepted_keys_of(field_leaf(path))) { keys.push_back(key); }
   }
   return keys;
 }
 
-// The field index of each entry of accepted_keys(type).
-consteval std::vector<std::size_t> accepted_key_fields(std::meta::info type) {
+template <typename T>
+inline constexpr auto cached_accepted_keys = std::define_static_array(accepted_keys_for_type<T>());
+
+// The field index of each entry of cached_accepted_keys<T>.
+template <typename T>
+consteval std::vector<std::size_t> accepted_key_fields_for_type() {
   std::vector<std::size_t> key_fields;
-  std::vector<std::meta::info> fields = eligible_fields(type);
-  for (std::size_t i = 0; i < fields.size(); ++i) {
-    for (std::size_t j = 0; j < accepted_keys_of(field_leaf(fields[i])).size(); ++j) { key_fields.push_back(i); }
+  for (std::size_t i = 0; i < cached_eligible_fields<T>.size(); ++i) {
+    for (std::size_t j = 0; j < accepted_keys_of(field_leaf(cached_eligible_fields<T>[i])).size(); ++j) {
+      key_fields.push_back(i);
+    }
   }
   return key_fields;
 }
+
+template <typename T>
+inline constexpr auto cached_accepted_key_fields = std::define_static_array(accepted_key_fields_for_type<T>());
+
+// True when T or one of its data members carries an annotation. Without
+// annotations the keys are the C++ identifiers: unique by construction and made
+// only of characters that JSON does not escape, so the key checks below can
+// take their fast path.
+template <typename T>
+consteval bool type_has_annotations() {
+  if (!std::meta::annotations_of(^^T).empty()) { return true; }
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked())) {
+    if (!std::meta::annotations_of(mem).empty()) { return true; }
+  }
+  return false;
+}
+
+template <typename T>
+inline constexpr bool type_has_annotations_v = type_has_annotations<T>();
 
 // True when no two eligible fields of T accept the same key. Otherwise one JSON
 // key would have to fill several members: this is reported at compile time.
 template <typename T>
 consteval bool accepted_keys_are_distinct() {
-  std::vector<const char *> keys = accepted_keys(^^T);
+  if constexpr (!type_has_annotations_v<T>) {
+    // Member identifiers are unique within a type.
+    return true;
+  }
+  std::vector<const char *> keys = accepted_keys_for_type<T>();
   for (std::size_t i = 0; i < keys.size(); ++i) {
     for (std::size_t j = i + 1; j < keys.size(); ++j) {
       if (std::string_view(keys[i]) == std::string_view(keys[j])) { return false; }
@@ -537,7 +613,11 @@ consteval bool accepted_keys_are_distinct() {
 // the key_selector compare the raw bytes.
 template <typename T>
 consteval bool keys_need_unescaping() {
-  for (std::string_view key : accepted_keys(^^T)) {
+  if constexpr (!type_has_annotations_v<T>) {
+    // A C++ identifier cannot contain a character that JSON escapes.
+    return false;
+  }
+  for (std::string_view key : cached_accepted_keys<T>) {
     for (char c : key) {
       if (c == '\\' || c == '"' || static_cast<unsigned char>(c) < 0x20) { return true; }
     }
@@ -549,7 +629,10 @@ consteval bool keys_need_unescaping() {
 // map to the same field.
 template <typename T>
 consteval bool has_aliases() {
-  return accepted_keys(^^T).size() != eligible_fields(^^T).size();
+  if constexpr (!type_has_annotations_v<T>) {
+    return false;
+  }
+  return cached_accepted_keys<T>.size() != cached_eligible_fields<T>.size();
 }
 
 // True when `mem` is annotated with default_value or default_from (directly, or
@@ -574,7 +657,7 @@ consteval bool may_be_absent() {
 template <typename T>
 consteval bool all_eligible_fields_required() {
   bool all_required = true;
-  template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
+  template for (constexpr auto path : cached_eligible_fields<T>) {
     if constexpr (may_be_absent<[: path :]::leaf>()) {
       all_required = false;
     }
@@ -596,7 +679,7 @@ consteval auto key_fixed_string() {
 template <typename T>
 consteval std::vector<std::meta::info> selector_key_args() {
   std::vector<std::meta::info> args;
-  template for (constexpr const char *key : std::define_static_array(accepted_keys(^^T))) {
+  template for (constexpr const char *key : cached_accepted_keys<T>) {
     args.push_back(std::meta::reflect_constant(key_fixed_string<key>()));
   }
   return args;
@@ -617,8 +700,18 @@ using selector_for = typename [: std::meta::substitute(
 // compile.
 template <typename T>
 consteval bool keys_fit_selector() {
+  if constexpr (!type_has_annotations_v<T>) {
+    // Without annotations the keys are the member identifiers: unique, and
+    // made only of characters the selector accepts. Only its length limits can
+    // reject them.
+    if (cached_eligible_fields<T>.size() > 255) { return false; }
+    for (std::meta::info path : cached_eligible_fields<T>) {
+      if (std::meta::identifier_of(field_leaf(path)).size() > 63) { return false; }
+    }
+    return true;
+  }
   std::vector<std::string_view> keys;
-  for (const char *key : accepted_keys(^^T)) { keys.push_back(key); }
+  for (const char *key : cached_accepted_keys<T>) { keys.push_back(key); }
   if (keys.size() > 255) { return false; }
   for (std::size_t i = 0; i < keys.size(); ++i) {
     if (keys[i].empty() || keys[i].size() > 63) { return false; }
@@ -692,7 +785,7 @@ template <typename T>
 simdjson_warn_unused simdjson_inline error_code deserialize_field_at(
     std::size_t field_index, SIMDJSON_IMPLEMENTATION::ondemand::value field_value, T &out) noexcept(false) {
   std::size_t counter = 0;
-  template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
+  template for (constexpr auto path : cached_eligible_fields<T>) {
     using field = [: path :];
     if (field_index == counter) { return deserialize_member<field::leaf>(field_value, field::get(out)); }
     ++counter;
@@ -725,11 +818,137 @@ template <typename T, std::size_t N>
 simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
     const std::array<bool, N> &seen_field, T &out) noexcept(false) {
   std::size_t counter = 0;
-  template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
+  template for (constexpr auto path : cached_eligible_fields<T>) {
     using field = [: path :];
     if (!seen_field[counter]) { SIMDJSON_TRY(on_missing_member<field::leaf>(field::get(out))); }
     ++counter;
   }
+  return SUCCESS;
+}
+
+template <typename T, typename... Visiting>
+consteval bool type_hooks_are_noexcept();
+
+// True when the annotations used to read member `mem` cannot throw: the
+// deserialize function of its with<Adapter> annotation and its default_from
+// factory, if any, are noexcept, and so are those of the structures found in its
+// type. extract_into is noexcept and requires it.
+template <auto mem, typename... Visiting>
+consteval bool member_hooks_are_noexcept() {
+  using M = typename [: std::meta::type_of(mem) :];
+  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
+  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
+  bool hooks_noexcept = true;
+  constexpr bool adapter_deserializes = [] {
+    if constexpr (with_type != std::meta::info{}) {
+      using adapter = typename [: with_type :]::adapter;
+      return requires(SIMDJSON_IMPLEMENTATION::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
+    }
+    return false;
+  }();
+  if constexpr (adapter_deserializes) {
+    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
+        std::declval<SIMDJSON_IMPLEMENTATION::ondemand::value &>(), std::declval<M &>()));
+  } else {
+    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
+  }
+  if constexpr (default_from_type != std::meta::info{}) {
+    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
+  }
+  return hooks_noexcept;
+}
+
+// member_hooks_are_noexcept for every member read by get<T>(), looking through
+// optionals, smart pointers, maps and containers. A structure with a noexcept
+// tag_invoke is not read member by member. Visiting lists the types being
+// searched, so that the search terminates.
+template <typename T, typename... Visiting>
+consteval bool type_hooks_are_noexcept() {
+  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
+    return true;
+  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
+    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
+  } else if constexpr (concepts::string_view_keyed_map<T>) {
+    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
+  } else if constexpr (concepts::appendable_containers<T>) {
+    // Not necessarily a range: e.g., std::queue and std::stack.
+    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
+  } else if constexpr (concepts::container_but_not_string<T>) {
+    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
+  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, SIMDJSON_IMPLEMENTATION::ondemand::value>) {
+    bool hooks_noexcept = true;
+    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
+      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
+    }
+    return hooks_noexcept;
+  } else {
+    return true;
+  }
+}
+
+// extract_into: deserialize the members of `out` requested by FieldNames, or
+// all of them when All, looking up their keys in `source` (a document or an
+// object). Requesting a flattened member requests all of its members; they are
+// read from `source`, like the other members. A member with aliases is looked up
+// under all of its keys, whichever one was requested.
+template <bool All, constevalutil::fixed_string... FieldNames, typename Source, typename T>
+simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, T &out) noexcept(false) {
+  template for (constexpr auto mem : std::define_static_array(
+      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, true)) {
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
+      if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        static_assert(flattenable_type<std::remove_cvref_t<decltype(out.[:mem:])>>,
+                      "simdjson::flatten requires a member whose type is a structure deserialized member by member");
+        SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
+      } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
+                           && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
+        static_assert(member_hooks_are_noexcept<mem>(),
+                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
+                      "and a default_from factory must be noexcept");
+        constexpr std::string_view key{requested.key};
+        if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
+          // For optional fields, a missing key is not an error
+          auto field_result = source.find_field_unordered(key);
+          if (!field_result.error()) {
+            auto error = field_result.get(out.[:mem:]);
+            if (error && error != NO_SUCH_FIELD) {
+              return error;
+            }
+          } else if (field_result.error() != NO_SUCH_FIELD) {
+            return field_result.error();
+          } else {
+            out.[:mem:].reset();
+          }
+        } else {
+          // For required fields (in the requested list), fail if missing
+          SIMDJSON_TRY(source[key].get(out.[:mem:]));
+        }
+      } else if constexpr (All || requested.found) {
+        // A member with a default, an alias or a with<Adapter> annotation, or a
+        // member of a requested flattened member: read it as get() would.
+        static_assert(member_hooks_are_noexcept<mem>(),
+                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
+                      "and a default_from factory must be noexcept");
+        SIMDJSON_IMPLEMENTATION::ondemand::value field_value;
+        error_code error = NO_SUCH_FIELD;
+        template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
+          if (error == NO_SUCH_FIELD) { error = source.find_field_unordered(std::string_view(key)).get(field_value); }
+        }
+        if (error == NO_SUCH_FIELD) {
+          if constexpr (!All && concepts::optional_type<decltype(out.[:mem:])> && !has_default<mem>()) {
+            out.[:mem:].reset();
+          } else {
+            SIMDJSON_TRY(on_missing_member<mem>(out.[:mem:]));
+          }
+        } else if (error) {
+          return error;
+        } else {
+          SIMDJSON_TRY(deserialize_member<mem>(field_value, out.[:mem:]));
+        }
+      }
+    }
+  };
   return SUCCESS;
 }
 
@@ -740,7 +959,7 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
 template <typename T>
 simdjson_warn_unused error_code deserialize_struct_ordered(
     SIMDJSON_IMPLEMENTATION::ondemand::object &obj, T &out) noexcept(false) {
-  template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
+  template for (constexpr auto path : cached_eligible_fields<T>) {
     using field = [: path :];
     SIMDJSON_IMPLEMENTATION::ondemand::value field_value;
     error_code error = NO_SUCH_FIELD;
@@ -795,9 +1014,9 @@ consteval std::vector<const char *> unassignable_keys(std::meta::info type) {
 template <bool DenyUnknown, typename T>
 simdjson_warn_unused error_code deserialize_struct_scan(
     SIMDJSON_IMPLEMENTATION::ondemand::object &obj, T &out) noexcept(false) {
-  static constexpr auto keys = std::define_static_array(accepted_keys(^^T));
-  static constexpr auto key_fields = std::define_static_array(accepted_key_fields(^^T));
-  std::array<bool, eligible_field_count<T>()> seen_field{};
+  static constexpr auto keys = cached_accepted_keys<T>;
+  static constexpr auto key_fields = cached_accepted_key_fields<T>;
+  std::array<bool, cached_eligible_fields<T>.size()> seen_field{};
   for (auto field_result : obj) {
     SIMDJSON_IMPLEMENTATION::ondemand::field json_field;
     SIMDJSON_TRY(std::move(field_result).get(json_field));
@@ -914,7 +1133,7 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
     auto walk = obj.template for_each<selector>(
         [&](std::size_t matched_index, SIMDJSON_IMPLEMENTATION::ondemand::value field_value) -> error_code {
       std::size_t counter = 0;
-      template for (constexpr auto path : std::define_static_array(key_selector_reflection_detail::eligible_fields(^^T))) {
+      template for (constexpr auto path : key_selector_reflection_detail::cached_eligible_fields<T>) {
         using field = [: path :];
         if (matched_index == counter) { return key_selector_reflection_detail::deserialize_member<field::leaf>(field_value, field::get(out)); }
         ++counter;
@@ -927,8 +1146,8 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept(false) {
     if (walk.matched_count != selector::size()) { return NO_SUCH_FIELD; }
     return SUCCESS;
   } else {
-    static constexpr auto key_fields = std::define_static_array(key_selector_reflection_detail::accepted_key_fields(^^T));
-    std::array<bool, key_selector_reflection_detail::eligible_field_count<T>()> seen_field{};
+    static constexpr auto key_fields = key_selector_reflection_detail::cached_accepted_key_fields<T>;
+    std::array<bool, key_selector_reflection_detail::cached_eligible_fields<T>.size()> seen_field{};
     // Single pass over the object: each field whose key matches a member (or one
     // of its aliases) yields its selector index, which we map back to the
     // corresponding member. The first key seen for a member wins. The callback

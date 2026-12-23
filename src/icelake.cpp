@@ -10,13 +10,99 @@
 
 // defining SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER allows us to provide our own bit_indexer::write
 #define SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
+#define SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 
 #include <simdjson/icelake/begin.h>
 #include <generic/amalgamated.h>
+
+/*
+ * Adapted from ffutf by Peter Fors (MIT licensed):
+ * https://github.com/vtlmks/ffutf
+ */
+namespace simdjson {
+namespace icelake {
+namespace {
+namespace utf8_validation {
+
+alignas(64) static constexpr uint8_t second_bounds[64] = {
+    0xc0, 0xc0, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0xa0,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80,
+    0x80, 0x20, 0x80, 0x80, 0x90, 0x80, 0x80, 0x80, 0x10, 0xc0, 0xc0,
+    0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0, 0xc0};
+
+alignas(64) static constexpr uint8_t incomplete_bounds[64] = {
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x70, 0x60, 0x40};
+
+struct utf8_checker {
+  __m512i error;
+  __m512i prev_input_block;
+  __m512i prev_incomplete;
+
+  simdjson_inline utf8_checker()
+      : error(_mm512_setzero_si512()),
+        prev_input_block(_mm512_setzero_si512()),
+        prev_incomplete(_mm512_setzero_si512()) {}
+
+  simdjson_inline void check_ascii_input() {
+    this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+  }
+
+  simdjson_inline void check_next_input(const simd::simd8x64<uint8_t>& input) {
+    if (simdjson_likely(_mm512_movepi8_mask(input.chunks[0]) == 0)) {
+      this->check_ascii_input();
+      return;
+    }
+    this->check_non_ascii_input(input);
+  }
+
+  simdjson_inline void check_non_ascii_input(const simd::simd8x64<uint8_t>& input) {
+    const __m512i bytes = input.chunks[0];
+    const simd::simd8<uint8_t> in(bytes);
+    const __m512i prev1 = in.prev<1>(this->prev_input_block);
+    const __m512i prev2 = in.prev<2>(this->prev_input_block);
+    const __m512i prev3 = in.prev<3>(this->prev_input_block);
+    const __m512i lead = _mm512_subs_epu8(prev1, _mm512_set1_epi8(0x40));
+    const __m512i expected = _mm512_ternarylogic_epi32(
+        lead, _mm512_subs_epu8(prev2, _mm512_set1_epi8(0x60)),
+        _mm512_subs_epu8(prev3, _mm512_set1_epi8(0x70)), 0xfe);
+    const __m512i mismatch = _mm512_ternarylogic_epi32(
+        bytes, _mm512_add_epi8(bytes, _mm512_set1_epi8(0x40)), expected, 0x6a);
+    const __m512i delta = _mm512_sub_epi8(
+        bytes, _mm512_permutexvar_epi8(
+                   prev1, _mm512_load_si512(reinterpret_cast<const __m512i *>(second_bounds))));
+    this->error = _mm512_or_si512(
+        this->error, _mm512_ternarylogic_epi32(delta, lead, mismatch, 0xea));
+    this->prev_incomplete = _mm512_subs_epu8(
+        bytes, _mm512_load_si512(reinterpret_cast<const __m512i *>(incomplete_bounds)));
+    this->prev_input_block = bytes;
+  }
+
+  simdjson_inline void check_eof() {
+    this->error = _mm512_or_si512(this->error, this->prev_incomplete);
+  }
+
+  simdjson_warn_unused simdjson_inline error_code errors() {
+    return _mm512_movepi8_mask(this->error) != 0 ? error_code::UTF8_ERROR : error_code::SUCCESS;
+  }
+};
+
+} // namespace utf8_validation
+} // unnamed namespace
+} // namespace icelake
+} // namespace simdjson
+
 #include <generic/stage1/amalgamated.h>
 #include <generic/stage2/amalgamated.h>
 
 #undef SIMDJSON_GENERIC_JSON_STRUCTURAL_INDEXER_CUSTOM_BIT_INDEXER
+#undef SIMDJSON_GENERIC_STAGE1_CUSTOM_UTF8_CHECKER
 
 //
 // Stage 1
@@ -99,6 +185,10 @@ simdjson_inline bool is_ascii(const simd8x64<uint8_t>& input) {
   return input.reduce_or().is_ascii();
 }
 
+simdjson_inline bool is_ascii(const simd8x64<uint8_t>& a, const simd8x64<uint8_t>& b) {
+  return (a.reduce_or() | b.reduce_or()).is_ascii();
+}
+
 simdjson_inline simd8<uint8_t> must_be_2_3_continuation(const simd8<uint8_t> prev2, const simd8<uint8_t> prev3) {
   simd8<uint8_t> is_third_byte  = prev2.saturating_sub(0xe0u-0x80); // Only 111_____ will be >= 0x80
   simd8<uint8_t> is_fourth_byte = prev3.saturating_sub(0xf0u-0x80); // Only 1111____ will be >= 0x80
@@ -123,6 +213,7 @@ simdjson_inline void bit_indexer::write(uint32_t idx, uint64_t bits) {
     // Unfortunately, in other cases,
     // it helps tremendously.
     if (bits == 0) { return; }
+    uint32_t *dst = this->tail;
 
     const __m512i indexes = _mm512_maskz_compress_epi8(bits, _mm512_set_epi32(
       0x3f3e3d3c, 0x3b3a3938, 0x37363534, 0x33323130,
@@ -134,21 +225,21 @@ simdjson_inline void bit_indexer::write(uint32_t idx, uint64_t bits) {
 
     const auto count = count_ones(bits);
     __m512i t0 = _mm512_cvtepu8_epi32(_mm512_castsi512_si128(indexes));
-    _mm512_storeu_si512(this->tail, _mm512_add_epi32(t0, start_index));
+    _mm512_storeu_si512(dst, _mm512_add_epi32(t0, start_index));
 
     if(count > 16) {
       const __m512i t1 = _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(indexes, 1));
-      _mm512_storeu_si512(this->tail + 16, _mm512_add_epi32(t1, start_index));
+      _mm512_storeu_si512(dst + 16, _mm512_add_epi32(t1, start_index));
       if(count > 32) {
         const __m512i t2 = _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(indexes, 2));
-        _mm512_storeu_si512(this->tail + 32, _mm512_add_epi32(t2, start_index));
+        _mm512_storeu_si512(dst + 32, _mm512_add_epi32(t2, start_index));
         if(count > 48) {
           const __m512i t3 = _mm512_cvtepu8_epi32(_mm512_extracti32x4_epi32(indexes, 3));
-          _mm512_storeu_si512(this->tail + 48, _mm512_add_epi32(t3, start_index));
+          _mm512_storeu_si512(dst + 48, _mm512_add_epi32(t3, start_index));
         }
       }
     }
-    this->tail += count;
+    this->tail = dst + count;
 }
 }}}}
 SIMDJSON_POP_DISABLE_WARNINGS
@@ -165,6 +256,10 @@ namespace icelake {
 
 simdjson_warn_unused error_code implementation::minify(const uint8_t *buf, size_t len, uint8_t *dst, size_t &dst_len) const noexcept {
   return icelake::stage1::json_minifier::minify<128>(buf, len, dst, dst_len);
+}
+
+simdjson_warn_unused error_code implementation::strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept {
+  return icelake::stage1::json_comment_stripper::strip(src, dst, len);
 }
 
 simdjson_warn_unused error_code dom_parser_implementation::stage1(const uint8_t *_buf, size_t _len, stage1_mode streaming) noexcept {

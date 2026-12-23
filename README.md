@@ -13,7 +13,7 @@ approach. The simdjson library uses commonly available SIMD instructions and mic
 to parse JSON 4x  faster than RapidJSON and 25x faster than JSON for Modern C++.
 
 * **Fast:** Over 4x faster than commonly used production-grade JSON parsers.
-* **Record Breaking Features:** Minify JSON  at 6 GB/s, validate UTF-8  at 13 GB/s,  NDJSON at 3.5 GB/s.
+* **Record Breaking Features:** Minify JSON at up to 20 GB/s, validate UTF-8 at 14 to 45 GB/s, NDJSON at 6 GB/s.
 * **Easy:** First-class, easy to use and carefully documented APIs.
 * **Strict:** Full JSON and UTF-8 validation, lossless parsing. Performance with no compromises.
 * **Automatic:** Selects a CPU-tailored parser at runtime. No configuration needed.
@@ -190,11 +190,12 @@ Packages
 Companion libraries
 -------------------
 
-The simdjson organization maintains libraries built on simdjson:
+The simdjson organization maintains libraries and tools built on simdjson:
 
 - [fastsimdjson](https://github.com/simdjson/fastpysimdjson): our official Python bindings (`pip install fastsimdjson`). A drop-in replacement for the `json` module's `loads`, `load`, `dumps` and `dump`, over 3 times faster than the standard library. It also offers lazy parsing, multithreaded NDJSON with free-threaded Python, and conversion to Apache Arrow and MessagePack.
 - [simdjson_arrow](https://github.com/simdjson/simdjson_arrow): reads newline-delimited JSON into [Apache Arrow](https://arrow.apache.org/) record batches, and writes Arrow record batches as JSON, on one thread or many. Several times faster than Arrow C++'s own JSON reader.
 - [simdjson_msgpack](https://github.com/simdjson/simdjson_msgpack): converts JSON to [MessagePack](https://msgpack.org/) and back, one document or many, on many threads.
+- [sjq](https://github.com/simdjson/sjq): a jq-compatible command-line JSON processor, ten to almost two hundred times faster than jq on large inputs. Prebuilt binaries for Linux, macOS and Windows, also through Homebrew (`brew install simdjson/tap/sjq`) and Scoop.
 
 Bindings and Ports of simdjson
 ------------------------------
@@ -222,6 +223,7 @@ We distinguish between "bindings" (which just wrap the C++ code) and a port to a
 - [hermes-json](https://hackage.haskell.org/package/hermes-json): haskell bindings.
 - [zimdjson](https://github.com/EzequielRamis/zimdjson): Zig port.
 - [simdjzon](https://github.com/travisstaloch/simdjzon): Zig port.
+- [simdjson-zig](https://github.com/ephraimkunz/simdjson-zig): Zig bindings.
 - [JSON-Simd](https://github.com/rawleyfowler/JSON-simd): Raku bindings.
 - [JSON::SIMD](https://metacpan.org/pod/JSON::SIMD): Perl bindings; fully-featured JSON module that uses simdjson for decoding.
 - [gemmaJSON](https://github.com/sainttttt/gemmaJSON): Nim JSON parser based on simdjson bindings.
@@ -305,6 +307,6 @@ Under Windows, we build some tools using the windows/dirent_portable.h file (whi
 
 For compilers that do not support [C++17](https://en.wikipedia.org/wiki/C%2B%2B17), we bundle the string-view library which is published under the [Boost license](https://www.boost.org/LICENSE_1_0.txt). Like the Apache license, the Boost license is a permissive license allowing commercial redistribution.
 
-For efficient number serialization, we bundle Junekey Jeon's implementation of the Dragonbox algorithm for binary to decimal floating-point numbers (https://github.com/jk-jeon/dragonbox). The Dragonbox implementation is provided under the Apache License Version 2.0 with LLVM Exceptions (LICENSE-Apache2-LLVM or https://llvm.org/foundation/relicensing/LICENSE.txt) or the Boost Software License Version 1.0 (LICENSE-Boost or https://www.boost.org/LICENSE_1_0.txt).
+For efficient number serialization, we bundle a port of Victor Zverovich's Żmij algorithm for binary to decimal floating-point numbers (https://github.com/vitaut/zmij). Żmij is provided under the MIT License or the Boost Software License Version 1.0 (https://www.boost.org/LICENSE_1_0.txt).
 
 For runtime dispatching, we use some code from the PyTorch project licensed under 3-clause BSD.

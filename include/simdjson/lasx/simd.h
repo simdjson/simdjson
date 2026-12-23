@@ -159,9 +159,9 @@ namespace simd {
       __lasx_xvst(answer, reinterpret_cast<uint8_t*>(output), 0);
       uint64_t value3 = __lasx_xvpickve2gr_du(answer, 2);
       uint64_t value4 = __lasx_xvpickve2gr_du(answer, 3);
-      uint64_t *pos = reinterpret_cast<uint64_t*>(reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2);
-      pos[0] = value3;
-      pos[1] = value4;
+      uint8_t *pos = reinterpret_cast<uint8_t*>(output) + 16 - (pop1 + pop2) / 2;
+      std::memcpy(pos, &value3, sizeof(value3));
+      std::memcpy(pos + 8, &value4, sizeof(value4));
     }
 
     template<typename L>
@@ -223,6 +223,14 @@ namespace simd {
   // Unsigned bytes
   template<>
   struct simd8<uint8_t>: base8_numeric<uint8_t> {
+    // The n < 32 bytes at ptr followed by fill bytes. Reads no byte outside [ptr, ptr + n).
+    static simdjson_inline simd8<uint8_t> load_partial(const uint8_t *ptr, size_t n, const uint8_t *begin, uint8_t fill) {
+      (void)begin;
+      uint8_t block[32];
+      std::memset(block, fill, 32);
+      std::memcpy(block, ptr, n);
+      return load(block);
+    }
     simdjson_inline simd8() : base8_numeric<uint8_t>() {}
     simdjson_inline simd8(const __m256i _value) : base8_numeric<uint8_t>(_value) {}
     // Splat constructor

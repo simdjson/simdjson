@@ -127,6 +127,20 @@ public:
    */
   simdjson_warn_unused virtual bool validate_utf8(const char *buf, size_t len) const noexcept = 0;
 
+  /**
+   * @private For internal implementation use
+   *
+   * Copy a JSON text, with its comments and trailing commas overwritten with spaces.
+   *
+   * Overridden by each implementation.
+   *
+   * @param src the JSON text.
+   * @param dst the output, of len bytes: src itself, or a buffer that does not overlap it.
+   * @param len the length of the JSON text in bytes.
+   * @return UNCLOSED_COMMENT or UNCLOSED_STRING if the text ends inside a block comment or a string, SUCCESS otherwise.
+   */
+  simdjson_warn_unused virtual error_code strip_comments(const uint8_t *src, uint8_t *dst, size_t len) const noexcept = 0;
+
 protected:
   /** @private Construct an implementation with the given name and description. For subclasses. */
   simdjson_inline implementation(

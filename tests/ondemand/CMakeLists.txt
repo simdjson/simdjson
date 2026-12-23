@@ -29,6 +29,7 @@ add_cpp_test(ondemand_number_tests                   LABELS ondemand acceptance 
 add_cpp_test(ondemand_number_in_string_tests         LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_object_tests                   LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_object_find_field_tests        LABELS ondemand acceptance per_implementation)
+add_cpp_test(ondemand_object_index_tests             LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_object_error_tests             LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_ordering_tests                 LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_parse_api_tests                LABELS ondemand acceptance per_implementation)
@@ -38,6 +39,13 @@ add_cpp_test(ondemand_to_string                      LABELS ondemand acceptance 
 add_cpp_test(ondemand_string_receiver_tests          LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_twitter_tests                  LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_u8string_tests                 LABELS ondemand acceptance per_implementation)
+add_cpp_test(ondemand_validate_tests                 LABELS ondemand acceptance per_implementation)
+add_cpp_test(ondemand_visit_tests                    NEEDS_DATA LABELS ondemand acceptance per_implementation)
+if(MSVC AND TARGET ondemand_visit_tests)
+  # The tests compare deep documents with a recursive walk of the DOM tree,
+  # which overflows the default 1 MB stack in Debug builds.
+  target_link_options(ondemand_visit_tests PRIVATE /STACK:8388608)
+endif()
 add_cpp_test(ondemand_wrong_type_error_tests         LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_iterate_many_csv               LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_custom_types_tests             LABELS ondemand acceptance per_implementation)
@@ -48,6 +56,7 @@ add_cpp_test(ondemand_custom_types_document_tests    LABELS ondemand acceptance 
 add_cpp_test(ondemand_key_selector_reflection_tests  LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_stl_types_tests                LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_convert_tests                  LABELS ondemand acceptance per_implementation)
+add_cpp_test(ondemand_convert_allocation_tests       LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_unknown_tests                  LABELS ondemand acceptance per_implementation)
 add_cpp_test(ondemand_wildcard_tests                 LABELS ondemand acceptance per_implementation)
 # Includes simdjson.h from two translation units with SIMDJSON_CONSTEXPR_STRING

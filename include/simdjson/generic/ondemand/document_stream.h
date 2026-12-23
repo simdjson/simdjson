@@ -88,9 +88,9 @@ public:
    */
   simdjson_inline document_stream() noexcept;
   /** Move one document_stream to another. */
-  simdjson_inline document_stream(document_stream &&other) noexcept = default;
+  simdjson_inline document_stream(document_stream &&other) noexcept;
   /** Move one document_stream to another. */
-  simdjson_inline document_stream &operator=(document_stream &&other) noexcept = default;
+  simdjson_inline document_stream &operator=(document_stream &&other) noexcept;
 
   simdjson_inline ~document_stream() noexcept;
 
@@ -286,6 +286,12 @@ private:
    * and should be reused for the other documents in the buffer.
    */
   inline void next() noexcept;
+
+  /**
+   * Load the next non-empty batch, once the documents of the current batch are
+   * consumed. Out of line so that next() stays small.
+   */
+  void next_batch() noexcept;
 
   /**
    * Move the json_iterator of the document to the location of the next document

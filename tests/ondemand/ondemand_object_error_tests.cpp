@@ -329,6 +329,96 @@ namespace object_error_tests {
     TEST_SUCCEED();
   }
 
+  bool string_value_consumed_twice_error() {
+    TEST_START();
+    padded_string json = "{\"long\": \"" + std::string(5000, 'z') + "\"}";
+    SUBTEST("value", test_ondemand_doc(json, [&](auto doc) {
+      ondemand::value value;
+      ASSERT_SUCCESS( doc["long"].get(value) );
+      std::string_view first;
+      ASSERT_SUCCESS( value.get_string().get(first) );
+      ASSERT_EQUAL( first.size(), 5000 );
+      std::string_view second;
+      ASSERT_ERROR( value.get_string().get(second), OUT_OF_ORDER_ITERATION );
+      ASSERT_ERROR( value.get_wobbly_string().get(second), OUT_OF_ORDER_ITERATION );
+      std::string copy;
+      ASSERT_ERROR( value.get_string(copy), OUT_OF_ORDER_ITERATION );
+      return true;
+    }));
+    padded_string root_json = "\"" + std::string(5000, 'z') + "\"";
+    SUBTEST("document", test_ondemand_doc(root_json, [&](auto doc_result) {
+      ondemand::document doc;
+      ASSERT_SUCCESS( std::move(doc_result).get(doc) );
+      std::string_view first;
+      ASSERT_SUCCESS( doc.get_string().get(first) );
+      ASSERT_EQUAL( first.size(), 5000 );
+      std::string_view second;
+      ASSERT_ERROR( doc.get_string().get(second), OUT_OF_ORDER_ITERATION );
+      ASSERT_ERROR( doc.get_wobbly_string().get(second), OUT_OF_ORDER_ITERATION );
+      return true;
+    }));
+    TEST_SUCCEED();
+  }
+
+  // Keeping string values and reading each of them once, later, is allowed.
+  bool deferred_string_read() {
+    TEST_START();
+    auto json = R"({ "list": [ { "text": "first", "user": { "name": "a" }, "count": 1 }, { "text": "second", "user": { "name": "b" }, "count": 2 } ] })"_padded;
+    ondemand::parser parser;
+    ondemand::document doc;
+    ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+    // The second pass checks that rewind() allows the strings to be read again.
+    for (int pass = 0; pass < 2; pass++) {
+      ondemand::value text, name;
+      ondemand::array list;
+      ASSERT_SUCCESS( doc["list"].get_array().get(list) );
+      for (auto item_result : list) {
+        ondemand::object item;
+        ASSERT_SUCCESS( item_result.get_object().get(item) );
+        ASSERT_SUCCESS( item["text"].get(text) );
+        ASSERT_SUCCESS( item["user"]["name"].get(name) );
+        int64_t count;
+        ASSERT_SUCCESS( item["count"].get_int64().get(count) );
+      }
+      std::string_view view;
+      ASSERT_SUCCESS( name.get_string().get(view) );
+      ASSERT_EQUAL( view, "b" );
+      std::string copy;
+      ASSERT_SUCCESS( text.get_string(copy) );
+      ASSERT_EQUAL( copy, "second" );
+      // Each deferred string can still be read only once.
+      ASSERT_ERROR( name.get_string().get(view), OUT_OF_ORDER_ITERATION );
+      ASSERT_ERROR( text.get_wobbly_string().get(view), OUT_OF_ORDER_ITERATION );
+      doc.rewind();
+    }
+    TEST_SUCCEED();
+  }
+
+  // The same parser state serves all the documents of a stream.
+  bool deferred_string_read_stream() {
+    TEST_START();
+    std::string input;
+    for (int i = 0; i < 100; i++) { input += "{\"s\":\"text\",\"n\":1}\n"; }
+    padded_string json(input);
+    ondemand::parser parser;
+    ondemand::document_stream stream;
+    ASSERT_SUCCESS( parser.iterate_many(json, 64).get(stream) );
+    size_t documents = 0;
+    for (auto doc : stream) {
+      ondemand::value s;
+      ASSERT_SUCCESS( doc["s"].get(s) );
+      int64_t n;
+      ASSERT_SUCCESS( doc["n"].get_int64().get(n) );
+      std::string_view view;
+      ASSERT_SUCCESS( s.get_string().get(view) );
+      ASSERT_EQUAL( view, "text" );
+      ASSERT_ERROR( s.get_string().get(view), OUT_OF_ORDER_ITERATION );
+      documents++;
+    }
+    ASSERT_EQUAL( documents, 100 );
+    TEST_SUCCEED();
+  }
+
   bool out_of_order_object_iteration_error() {
     TEST_START();
     auto json = R"([ { "x": 1, "y": 2 } ])"_padded;
@@ -850,6 +940,9 @@ namespace object_error_tests {
            out_of_order_object_find_field_unordered_sibling_error() &&
            reentrant_object_access_during_iteration_error() &&
            iterator_from_temporary_object() &&
+           string_value_consumed_twice_error() &&
+           deferred_string_read() &&
+           deferred_string_read_stream() &&
 #endif
            true;
   }

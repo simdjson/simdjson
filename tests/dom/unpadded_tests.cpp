@@ -414,6 +414,34 @@ bool nan_inf_at_end() {
 }
 #endif
 
+// A backslash at the last byte has no escaped character in the buffer.
+// parse_unpadded must not read past len. A padding zero must not turn that
+// into UNESCAPED_CHARS. An escaped control that is in the buffer still is.
+bool trailing_backslash_at_end() {
+  TEST_START();
+  const std::vector<std::string> open = {
+    "\"\\", "\"abc\\", "[\"abc\\", "{\"a\":\"b\\",
+  };
+  for (const auto &d : open) {
+    if (!check_matches(d)) { return false; }
+    std::vector<char> exact(d.begin(), d.end());
+    dom::parser parser;
+    dom::element elt;
+    ASSERT_ERROR(parser.parse_unpadded(exact.data(), exact.size()).get(elt), UNCLOSED_STRING);
+  }
+  const std::vector<std::string> controls = {
+    "\"\\\n\"", "\"a\\\n",
+  };
+  for (const auto &d : controls) {
+    if (!check_matches(d)) { return false; }
+    std::vector<char> exact(d.begin(), d.end());
+    dom::parser parser;
+    dom::element elt;
+    ASSERT_ERROR(parser.parse_unpadded(exact.data(), exact.size()).get(elt), UNESCAPED_CHARS);
+  }
+  TEST_SUCCEED();
+}
+
 // A multi-byte UTF-8 sequence cut off by the end of the buffer: the fallback
 // scanner must not read the continuation byte that would sit at buf[len].
 bool truncated_utf8_at_end() {
@@ -431,6 +459,7 @@ bool truncated_utf8_at_end() {
 
 bool run() {
   return
+         trailing_backslash_at_end() &&
          truncated_utf8_at_end() &&
 #if SIMDJSON_ENABLE_NAN_INF
          nan_inf_at_end() &&

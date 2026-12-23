@@ -1,6 +1,7 @@
 #pragma once
 
 #include "json_benchmark/string_runner.h"
+#include <cmath>
 #include <fstream>
 #include <map>
 #include <string>
@@ -18,7 +19,8 @@ struct brand {
     double cumulative_rating;
     uint64_t reviews_count;
     simdjson_inline bool operator==(const brand &other) const {
-        return cumulative_rating == other.cumulative_rating &&
+        // The sums may be rounded differently, e.g., when the compiler uses fused multiply-add.
+        return std::abs(cumulative_rating - other.cumulative_rating) <= 1e-9 * std::abs(other.cumulative_rating) &&
             reviews_count == other.reviews_count;
     }
     simdjson_inline bool operator!=(const brand &other) const { return !(*this == other); }
@@ -76,7 +78,7 @@ static std::string build_json(size_t N) {
     count++;
   }
 
-  std::cout << "Creating a source file spanning " << (answer.size() + 512) / (1024*1024) << " MB (" << count << " copies of original file)" << std::endl;
+  std::cerr << "Creating a source file spanning " << (answer.size() + 512) / (1024*1024) << " MB (" << count << " copies of original file)" << std::endl;
   return answer;
 }
 

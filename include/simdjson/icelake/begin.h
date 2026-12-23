@@ -1,4 +1,5 @@
 #define SIMDJSON_IMPLEMENTATION icelake
+#define SIMDJSON_UTF8_SKIP_ASCII_RUNS 1
 #include "simdjson/icelake/base.h"
 #include "simdjson/icelake/intrinsics.h"
 

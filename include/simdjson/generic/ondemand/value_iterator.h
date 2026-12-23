@@ -10,6 +10,10 @@ namespace simdjson {
 namespace SIMDJSON_IMPLEMENTATION {
 namespace ondemand {
 
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+simdjson_inline bool raw_json_string_is_quote_terminated(const uint8_t *json, uint32_t max_len) noexcept;
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+
 /**
  * Iterates through a single JSON value at a particular depth.
  *
@@ -185,6 +189,12 @@ public:
    * Pass the : in the field and move to its value.
    */
   simdjson_warn_unused simdjson_inline error_code field_value() noexcept;
+
+  /**
+   * Get the current field's key and pass the colon after it, as field_key() followed by
+   * field_value() would do.
+   */
+  simdjson_warn_unused simdjson_inline error_code field_key_and_colon(raw_json_string &key) noexcept;
 
   /**
    * Find the next field with the given key.
@@ -458,6 +468,13 @@ protected:
   simdjson_warn_unused simdjson_inline error_code incorrect_type_error(const char *message) const noexcept;
 
   simdjson_inline bool is_at_start() const noexcept;
+#if SIMDJSON_DEVELOPMENT_CHECKS
+  /**
+   * Returns OUT_OF_ORDER_ITERATION if the string was already read: a second read could
+   * overflow the string buffer. Otherwise, records that the string is being read.
+   */
+  simdjson_warn_unused simdjson_inline error_code check_string_read() noexcept;
+#endif
   /**
    * is_at_iterator_start() returns true on an array or object after it has just been
    * created, whether the instance is empty or not.

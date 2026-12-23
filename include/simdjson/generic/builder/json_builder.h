@@ -28,7 +28,7 @@ namespace builder {
 // included at the point this header is parsed; without these forwards,
 // name lookup falls back to the wrong outer namespace).
 namespace internal {
-using simdjson::internal::write_uint_jeaiii;
+using simdjson::internal::write_uint;
 simdjson_inline char *write_double(char *p, double v) noexcept;
 } // namespace internal
 
@@ -90,6 +90,15 @@ struct basic_writer {
     return grow_slow(n);
   }
 
+  simdjson_really_inline char *cursor() const noexcept { return ptr + pos; }
+  simdjson_really_inline void advance(size_t n) noexcept { pos += n; }
+  simdjson_really_inline void set_cursor(char *p) noexcept { pos = static_cast<size_t>(p - ptr); }
+  simdjson_really_inline void put(char c) noexcept { ptr[pos++] = c; }
+  simdjson_really_inline void put_bytes(const char *src, size_t copy_len, size_t adv_len) noexcept {
+    std::memcpy(ptr + pos, src, copy_len);
+    pos += adv_len;
+  }
+
   simdjson_never_inline bool grow_slow(size_t n) noexcept {
     // Detect overflow.
     // This is pedantic except maybe on 32-bit targets.
@@ -114,17 +123,28 @@ struct basic_writer {
 };
 
 // The unchecked writer writes into a raw buffer that the caller sized with
-// serialized_size_bound: it never grows and needs no string_builder.
+// serialized_size_bound: it never grows and needs no string_builder. Keeping a
+// single write pointer instead of a base+offset pair avoids recomputing
+// base+offset and end-base around every write_uint / write_string_escaped call.
 template <>
 struct basic_writer<false> {
   static constexpr bool checked = false;
-  char *ptr;
-  size_t pos;
+  char *cur;
 
+  simdjson_really_inline explicit basic_writer(char *buffer) noexcept
+      : cur(buffer) {}
   simdjson_really_inline basic_writer(char *buffer, size_t position) noexcept
-      : ptr(buffer), pos(position) {}
+      : cur(buffer + position) {}
 
   simdjson_really_inline bool ensure(size_t) const noexcept { return true; }
+  simdjson_really_inline char *cursor() const noexcept { return cur; }
+  simdjson_really_inline void advance(size_t n) noexcept { cur += n; }
+  simdjson_really_inline void set_cursor(char *p) noexcept { cur = p; }
+  simdjson_really_inline void put(char c) noexcept { *cur++ = c; }
+  simdjson_really_inline void put_bytes(const char *src, size_t copy_len, size_t adv_len) noexcept {
+    std::memcpy(cur, src, copy_len);
+    cur += adv_len;
+  }
 };
 
 using writer = basic_writer<true>;
@@ -160,6 +180,52 @@ consteval bool is_serialized_member(std::meta::info dm) {
       && !simdjson::detail::has_annotation(dm, ^^simdjson::detail::skip_serializing_tag);
 }
 
+// Whether atom() can write a T: a string, a number, an enum, a structure, a
+// type with a custom serializer, or an optional, smart pointer, map or
+// container of such a type.
+template <class T>
+consteval bool has_writer() {
+  if constexpr (require_custom_serialization<T> || std::is_same_v<T, std::string> ||
+                std::is_same_v<T, std::string_view> || std::is_same_v<T, const char *> ||
+                std::is_arithmetic_v<T> || std::is_enum_v<T>) {
+    return true;
+  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
+    return has_writer<std::remove_cvref_t<decltype(*std::declval<const T &>())>>();
+  } else if constexpr (concepts::string_view_keyed_map<T>) {
+    return has_writer<std::remove_cvref_t<typename T::mapped_type>>();
+  } else if constexpr (concepts::container_but_not_string<T> || concepts::appendable_containers<T>) {
+    return std::is_class_v<T> && has_writer<std::remove_cvref_t<std::ranges::range_value_t<T>>>();
+  } else {
+    return std::is_class_v<T>;
+  }
+}
+
+// Whether the member dm can be written, by atom() or by the serialize function
+// of its with<Adapter> annotation. If not, compilation fails with a message
+// that names the member and its type.
+template <std::meta::info dm>
+consteval bool member_has_writer() {
+  using member_type = std::remove_cvref_t<typename [: std::meta::type_of(dm) :]>;
+  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
+  constexpr bool ok = [] {
+    if constexpr (with_type != std::meta::info{}) {
+      using adapter = typename [: with_type :]::adapter;
+      if constexpr (requires(string_builder &b, const member_type &value) { adapter::serialize(b, value); }) {
+        return true;
+      }
+    }
+    return has_writer<member_type>();
+  }();
+  static_assert(ok, std::string("simdjson builder: no JSON writer for member ") +
+                    std::string(std::meta::display_string_of(dm)) + " of type " +
+                    std::string(std::meta::display_string_of(std::meta::type_of(dm))));
+  return ok;
+}
+
+template <class T>
+inline constexpr auto cached_data_members = std::define_static_array(
+    std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+
 template <class Target, class T, class... Visiting>
 consteval bool members_reach();
 
@@ -189,7 +255,7 @@ consteval bool reaches() {
 template <class Target, class T, class... Visiting>
 consteval bool members_reach() {
   bool found = false;
-  template for (constexpr auto dm : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+  template for (constexpr auto dm : cached_data_members<T>) {
     if constexpr (is_serialized_member(dm)) {
       found = found || reaches<Target, std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
     }
@@ -205,6 +271,9 @@ consteval bool is_recursive() {
   return members_reach<T, T>();
 }
 
+template <class T>
+inline constexpr bool is_recursive_v = is_recursive<T>();
+
 // False when the member has a skip_serializing_if<pred> annotation and
 // pred(value) is true.
 template <auto dm, typename V>
@@ -219,12 +288,23 @@ simdjson_really_inline bool should_serialize(const V &value) {
   }
 }
 
+// True when T can be flattened: a structure serialized member by member.
+template <class T>
+constexpr bool flattenable_type =
+    !concepts::container_but_not_string<T> && !concepts::string_view_keyed_map<T> &&
+    !concepts::appendable_containers<T> && !concepts::optional_type<T> &&
+    !concepts::smart_pointer<T> && !std::is_same_v<T, std::string> &&
+    !std::is_same_v<T, std::string_view> && !require_custom_serialization<T>;
+
 // Serialize a member value, through its with<Adapter> annotation when the
 // adapter provides a serialize function.
 template <auto dm, class W, typename V>
 simdjson_really_inline void atom_member(W &w, const V &value) {
   constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t);
-  if constexpr (with_type != std::meta::info{}) {
+  if constexpr (!member_has_writer<dm>()) {
+    (void)w;
+    (void)value;
+  } else if constexpr (with_type != std::meta::info{}) {
     using adapter = typename [: with_type :]::adapter;
     if constexpr (requires(string_builder &b) { adapter::serialize(b, value); }) {
       call_through_string_builder(w, [&](string_builder &b) { adapter::serialize(b, value); });
@@ -236,6 +316,29 @@ simdjson_really_inline void atom_member(W &w, const V &value) {
   }
 }
 
+// One escaped member key, shared by atom_fields and fields_bound.
+template <auto dm>
+struct atom_key {
+  // With -fsanitize=undefined, GCC does not accept that a std::string is built
+  // from a pointer to a static string in a constant expression (the pointer is
+  // compared with nullptr), so the keys below are built from this function.
+  static consteval std::string escaped() {
+    return constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<dm>());
+  }
+  static constexpr size_t first_key_len = escaped().size() + 1; // the colon
+  static constexpr size_t rest_key_len = first_key_len + 1; // the leading comma
+  static constexpr size_t first_padded_len = constevalutil::padded_key_length(first_key_len);
+  static constexpr size_t rest_padded_len = constevalutil::padded_key_length(rest_key_len);
+  static constexpr const char *first = std::define_static_string(
+      escaped() + ":" + std::string(first_padded_len - first_key_len, '\0'));
+  static constexpr const char *rest = std::define_static_string(
+      "," + escaped() + ":" + std::string(rest_padded_len - rest_key_len, '\0'));
+};
+
+template <auto enum_val>
+inline constexpr const char *cached_enum_key = std::define_static_string(
+    constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
+
 // Write the "key":value pairs of the members of t (without the braces), each
 // preceded by a comma unless it is the first one. The members of a member
 // annotated with flatten are written in its place.
@@ -243,18 +346,15 @@ template <class W, class T>
 simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
   // Per-field block: ensure key+value worst case, then write key + value
   // through the writer's local pos. For arithmetic fields, the integer
-  // write happens directly via write_uint_jeaiii on w.ptr+w.pos, so pos
+  // write happens directly via write_uint on w.ptr+w.pos, so pos
   // never round-trips through memory.
-  template for (constexpr auto dm : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+  template for (constexpr auto dm : cached_data_members<T>) {
     if constexpr (is_serialized_member(dm)) {
       if (should_serialize<dm>(t.[:dm:])) {
         if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
           static_assert(std::meta::is_class_type(simdjson::detail::flattened_type(dm)));
           using flattened = std::remove_cvref_t<decltype(t.[:dm:])>;
-          static_assert(!concepts::container_but_not_string<flattened> && !concepts::string_view_keyed_map<flattened> &&
-                        !concepts::appendable_containers<flattened> && !concepts::optional_type<flattened> &&
-                        !concepts::smart_pointer<flattened> && !std::is_same_v<flattened, std::string> &&
-                        !std::is_same_v<flattened, std::string_view> && !require_custom_serialization<flattened>,
+          static_assert(flattenable_type<flattened>,
                         "simdjson::flatten requires a member whose type is a structure serialized member by member");
           atom_fields(w, t.[:dm:], first);
         } else {
@@ -264,22 +364,12 @@ simdjson_really_inline void atom_fields(W &w, const T &t, bool &first) {
           // jsonifier copies a power-of-two padded key and advances the cursor
           // by the real length (serialize_impl.hpp, packed_blitter,
           // https://github.com/nihilai-collective/Jsonifier).
-          constexpr const char* key_name = simdjson::get_json_key_name<dm>();
-          constexpr size_t first_key_len = constevalutil::consteval_to_quoted_escaped(key_name).size() + 1;
-          constexpr size_t rest_key_len = first_key_len + 1;
-          constexpr auto first_key = std::define_static_string(
-              constevalutil::consteval_to_quoted_escaped(key_name) + ":" +
-              std::string(constevalutil::padded_key_length(first_key_len) - first_key_len, '\0'));
-          constexpr auto rest_key = std::define_static_string(
-              std::string(",") + constevalutil::consteval_to_quoted_escaped(key_name) + ":" +
-              std::string(constevalutil::padded_key_length(rest_key_len) - rest_key_len, '\0'));
-          if (!w.ensure(constevalutil::padded_key_length(rest_key_len))) { return; }
+          using key = atom_key<dm>;
+          if (!w.ensure(key::rest_padded_len)) { return; }
           if (first) {
-            std::memcpy(w.ptr + w.pos, first_key, constevalutil::padded_key_length(first_key_len));
-            w.pos += first_key_len;
+            w.put_bytes(key::first, key::first_padded_len, key::first_key_len);
           } else {
-            std::memcpy(w.ptr + w.pos, rest_key, constevalutil::padded_key_length(rest_key_len));
-            w.pos += rest_key_len;
+            w.put_bytes(key::rest, key::rest_padded_len, key::rest_key_len);
           }
           first = false;
           atom_member<dm>(w, t.[:dm:]);
@@ -298,21 +388,20 @@ simdjson_really_inline constexpr void atom(W &w, const T &t) {
   auto end = t.end();
   if (it == end) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "[]", 2);
-    w.pos += 2;
+    w.put_bytes("[]", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '[';
+  w.put('[');
   atom(w, *it);
   ++it;
   for (; it != end; ++it) {
     if (!w.ensure(1)) return;
-    w.ptr[w.pos++] = ',';
+    w.put(',');
     atom(w, *it);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = ']';
+  w.put(']');
 }
 
 template <class W, class T>
@@ -340,9 +429,9 @@ simdjson_really_inline constexpr void atom(W &w, const T &t) {
     if (simdjson_unlikely(input.size() >= ((std::numeric_limits<size_t>::max)() - w.pos) / 6)) { return; }
     if (!w.ensure(2 + 6 * input.size())) { return; }
   }
-  w.ptr[w.pos++] = '"';
-  w.pos += write_string_escaped(input, w.ptr + w.pos);
-  w.ptr[w.pos++] = '"';
+  w.put('"');
+  w.advance(write_string_escaped(input, w.cursor()));
+  w.put('"');
 }
 
 template <class W, concepts::string_view_keyed_map T>
@@ -350,17 +439,16 @@ template <class W, concepts::string_view_keyed_map T>
 simdjson_really_inline constexpr void atom(W &w, const T &m) {
   if (m.empty()) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "{}", 2);
-    w.pos += 2;
+    w.put_bytes("{}", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '{';
+  w.put('{');
   bool first = true;
   for (const auto& [key, value] : m) {
     if (!first) {
       if (!w.ensure(1)) return;
-      w.ptr[w.pos++] = ',';
+      w.put(',');
     }
     first = false;
     // Keys must be convertible to string_view per the concept.
@@ -374,14 +462,14 @@ simdjson_really_inline constexpr void atom(W &w, const T &m) {
       if (simdjson_unlikely(key_sv.size() >= ((std::numeric_limits<size_t>::max)() - w.pos) / 6)) { return; }
       if (!w.ensure(2 + 6 * key_sv.size() + 1)) { return; }
     }
-    w.ptr[w.pos++] = '"';
-    w.pos += write_string_escaped(key_sv, w.ptr + w.pos);
-    w.ptr[w.pos++] = '"';
-    w.ptr[w.pos++] = ':';
+    w.put('"');
+    w.advance(write_string_escaped(key_sv, w.cursor()));
+    w.put('"');
+    w.put(':');
     atom(w, value);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '}';
+  w.put('}');
 }
 
 
@@ -392,39 +480,34 @@ simdjson_really_inline constexpr void atom(W &w, const number_type t) {
                 "Integers wider than 64 bits are not supported");
   // Booleans / floats: defer to string_builder (rare path; keeps writer hot
   // path free of float-formatter machinery). For integers, write directly
-  // via jeaiii using local pos.
+  // via write_uint using local pos.
   if constexpr (std::is_same_v<number_type, bool>) {
     if (t) {
       if (!w.ensure(4)) return;
-      std::memcpy(w.ptr + w.pos, "true", 4);
-      w.pos += 4;
+      w.put_bytes("true", 4, 4);
     } else {
       if (!w.ensure(5)) return;
-      std::memcpy(w.ptr + w.pos, "false", 5);
-      w.pos += 5;
+      w.put_bytes("false", 5, 5);
     }
   } else if constexpr (std::is_floating_point_v<number_type>) {
     if constexpr (W::checked) {
       call_through_string_builder(w, [&](string_builder &b) { b.append(t); });
     } else {
-      w.pos = size_t(internal::write_double(w.ptr + w.pos, double(t)) - w.ptr);
+      w.set_cursor(internal::write_double(w.cursor(), double(t)));
     }
   } else if constexpr (std::is_unsigned_v<number_type>) {
     if (!w.ensure(20)) return;
-    char *end = internal::write_uint_jeaiii(
-        w.ptr + w.pos, static_cast<uint64_t>(t));
-    w.pos = static_cast<size_t>(end - w.ptr);
+    w.set_cursor(internal::write_uint(w.cursor(), static_cast<uint64_t>(t)));
   } else {
     // signed integral
     if (!w.ensure(20)) return;
     using U = typename std::make_unsigned<number_type>::type;
     bool negative = t < 0;
     U pv = negative ? U(0) - static_cast<U>(t) : static_cast<U>(t);
-    w.ptr[w.pos] = '-';
-    w.pos += negative;
-    char *end = internal::write_uint_jeaiii(
-        w.ptr + w.pos, static_cast<uint64_t>(pv));
-    w.pos = static_cast<size_t>(end - w.ptr);
+    char *p = w.cursor();
+    *p = '-';
+    p += negative;
+    w.set_cursor(internal::write_uint(p, static_cast<uint64_t>(pv)));
   }
 }
 
@@ -439,10 +522,10 @@ simdjson_really_inline void atom_object(W &w, const T &t) {
   } else {
     bool first = true;
     if (!w.ensure(1)) { return; }
-    w.ptr[w.pos++] = '{';
+    w.put('{');
     atom_fields(w, t, first);
     if (!w.ensure(1)) { return; }
-    w.ptr[w.pos++] = '}';
+    w.put('}');
   }
 }
 
@@ -464,7 +547,7 @@ template <class W, class T>
            !std::is_same_v<T, const char*> &&
            !std::is_same_v<T, char> && !require_custom_serialization<T>)
 simdjson_really_inline constexpr void atom(W &w, const T &t) {
-  if constexpr (annotation_detail::is_recursive<T>()) {
+  if constexpr (annotation_detail::is_recursive_v<T>) {
     // Break the cycle of simdjson_really_inline calls.
     annotation_detail::atom_object_outlined(w, t);
   } else {
@@ -480,8 +563,7 @@ simdjson_really_inline constexpr void atom(W &w, const T &opt) {
     atom(w, opt.value());
   } else {
     if (!w.ensure(4)) return;
-    std::memcpy(w.ptr + w.pos, "null", 4);
-    w.pos += 4;
+    w.put_bytes("null", 4, 4);
   }
 }
 
@@ -493,8 +575,7 @@ simdjson_really_inline constexpr void atom(W &w, const T &ptr) {
     atom(w, *ptr);
   } else {
     if (!w.ensure(4)) return;
-    std::memcpy(w.ptr + w.pos, "null", 4);
-    w.pos += 4;
+    w.put_bytes("null", 4, 4);
   }
 }
 
@@ -505,12 +586,11 @@ simdjson_really_inline void atom(W &w, const T &e) {
 #if SIMDJSON_STATIC_REFLECTION
   static constexpr auto enumerators = std::define_static_array(std::meta::enumerators_of(^^T));
   template for (constexpr auto enum_val : enumerators) {
-    constexpr auto enum_str = std::define_static_string(constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
+    constexpr const char *enum_str = annotation_detail::cached_enum_key<enum_val>;
     constexpr size_t enum_str_len = std::char_traits<char>::length(enum_str);
     if (e == [:enum_val:]) {
       if (!w.ensure(enum_str_len)) return;
-      std::memcpy(w.ptr + w.pos, enum_str, enum_str_len);
-      w.pos += enum_str_len;
+      w.put_bytes(enum_str, enum_str_len, enum_str_len);
       return;
     }
   };
@@ -531,23 +611,22 @@ template <class W, concepts::appendable_containers T>
 simdjson_really_inline constexpr void atom(W &w, const T &container) {
   if (container.empty()) {
     if (!w.ensure(2)) return;
-    std::memcpy(w.ptr + w.pos, "[]", 2);
-    w.pos += 2;
+    w.put_bytes("[]", 2, 2);
     return;
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = '[';
+  w.put('[');
   bool first = true;
   for (const auto& item : container) {
     if (!first) {
       if (!w.ensure(1)) return;
-      w.ptr[w.pos++] = ',';
+      w.put(',');
     }
     first = false;
     atom(w, item);
   }
   if (!w.ensure(1)) return;
-  w.ptr[w.pos++] = ']';
+  w.put(']');
 }
 
 // =============================================================
@@ -588,10 +667,14 @@ consteval bool is_bounded() {
     return is_bounded<std::remove_cvref_t<std::ranges::range_value_t<T>>, Visiting...>();
   } else {
     bool bounded = true;
-    template for (constexpr auto dm : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+    template for (constexpr auto dm : annotation_detail::cached_data_members<T>) {
       if constexpr (annotation_detail::is_serialized_member(dm)) {
-        bounded = bounded && simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t) == std::meta::info{} &&
-                  is_bounded<std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
+        if constexpr (!annotation_detail::member_has_writer<dm>() ||
+                      simdjson::detail::annotation_of_template(dm, ^^simdjson::detail::with_t) != std::meta::info{}) {
+          bounded = false;
+        } else {
+          bounded = bounded && is_bounded<std::remove_cvref_t<decltype(std::declval<const T &>().[:dm:])>, T, Visiting...>();
+        }
       }
     };
     return bounded;
@@ -599,11 +682,13 @@ consteval bool is_bounded() {
 }
 
 template <class T>
+inline constexpr bool is_bounded_v = is_bounded<T>();
+
+template <class T>
 consteval size_t enum_bound() {
   size_t bound = 20; // the integer fallback
   template for (constexpr auto enum_val : std::define_static_array(std::meta::enumerators_of(^^T))) {
-    constexpr size_t len = std::char_traits<char>::length(std::define_static_string(
-        constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>())));
+    constexpr size_t len = std::char_traits<char>::length(annotation_detail::cached_enum_key<enum_val>);
     bound = (std::max)(bound, len);
   };
   return bound;
@@ -616,12 +701,12 @@ simdjson_really_inline size_t size_bound(const T &t) noexcept;
 template <class T>
 simdjson_really_inline size_t fields_bound(const T &t) noexcept {
   size_t bound = 0;
-  template for (constexpr auto dm : std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
+  template for (constexpr auto dm : annotation_detail::cached_data_members<T>) {
     if constexpr (annotation_detail::is_serialized_member(dm)) {
       if constexpr (simdjson::detail::has_annotation(dm, ^^simdjson::detail::flatten_tag)) {
         bound += fields_bound(t.[:dm:]);
       } else {
-        constexpr size_t rest_key_len = constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<dm>()).size() + 2;
+        constexpr size_t rest_key_len = annotation_detail::atom_key<dm>::rest_key_len;
         bound += rest_key_len + size_bound(t.[:dm:]);
       }
     }
@@ -678,7 +763,7 @@ simdjson_really_inline size_t size_bound([[maybe_unused]] const T &t) noexcept {
   } else if constexpr (simdjson::detail::has_annotation(^^T, ^^simdjson::detail::transparent_tag)) {
     constexpr auto dm = simdjson::detail::transparent_member(^^T);
     return size_bound(t.[:dm:]);
-  } else if constexpr (annotation_detail::is_recursive<T>()) {
+  } else if constexpr (annotation_detail::is_recursive_v<T>) {
     // Break the cycle of simdjson_really_inline calls.
     return 2 + fields_bound_outlined(t);
   } else {
@@ -693,7 +778,7 @@ simdjson_really_inline size_t size_bound([[maybe_unused]] const T &t) noexcept {
 template <class T>
 simdjson_really_inline void append_bounded(string_builder &b, const T &t) {
   // On 32-bit systems, the bound could overflow: keep the checked writer.
-  if constexpr (sizeof(size_t) >= 8 && bound_detail::is_bounded<T>()) {
+  if constexpr (sizeof(size_t) >= 8 && bound_detail::is_bounded_v<T>) {
     const size_t bound = bound_detail::size_bound(t) + unchecked_slack;
     const size_t pos = b.unsafe_position();
     // The bound is a sum of in-memory sizes times a small constant: it cannot
@@ -702,9 +787,10 @@ simdjson_really_inline void append_bounded(string_builder &b, const T &t) {
       const size_t cap = b.unsafe_capacity();
       // Grow geometrically so that many small appends stay amortized.
       if (pos + bound <= cap || b.unsafe_grow((std::max)(cap * 2, pos + bound))) {
-        unchecked_writer w(b.unsafe_data(), pos);
+        char *const base = b.unsafe_data();
+        unchecked_writer w(base, pos);
         atom(w, t);
-        b.unsafe_set_position(w.pos);
+        b.unsafe_set_position(size_t(w.cursor() - base));
       }
       return;
     }
@@ -794,16 +880,16 @@ void append(string_builder &b, const Z &z) {
 
 template <class Z>
 simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initial_capacity = string_builder::DEFAULT_INITIAL_CAPACITY) {
-  if constexpr (sizeof(size_t) >= 8 && bound_detail::is_bounded<Z>()) {
+  if constexpr (sizeof(size_t) >= 8 && bound_detail::is_bounded_v<Z>) {
     // Write straight into s, sized by the bound: no intermediate buffer, no copy.
     // Prior related work: jsonifier's serializeJson resizes once through
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
     auto write = [&z](char *p) noexcept {
-      unchecked_writer w(p, 0);
+      unchecked_writer w(p);
       atom(w, z);
-      return w.pos;
+      return size_t(w.cursor() - p);
     };
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
@@ -832,41 +918,69 @@ string_builder& operator<<(string_builder& b, const Z& z) {
   return b;
 }
 
+namespace annotation_detail {
+
+// extract_from: write the "key":value pairs of the members of obj requested by
+// FieldNames, each preceded by a comma unless it is the first one. Requesting a
+// flattened member writes all of its members, as atom_fields does.
+template <constevalutil::fixed_string... FieldNames, class T>
+simdjson_really_inline void extract_fields(writer &w, const T &obj, bool &first) {
+  static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
+  template for (constexpr auto mem : members) {
+    if constexpr (simdjson::detail::is_extractable_member(mem, false)) {
+      // The requested JSON key (the member's JSON key after rename / rename_all,
+      // or one of its aliases) accepted by this member, if any.
+      constexpr auto requested = simdjson::detail::requested_json_key<FieldNames...>(mem);
+
+      if constexpr (simdjson::detail::has_annotation(mem, ^^simdjson::detail::flatten_tag)) {
+        static_assert(flattenable_type<std::remove_cvref_t<decltype(obj.[:mem:])>>,
+                      "simdjson::flatten requires a member whose type is a structure serialized member by member");
+        if (should_serialize<mem>(obj.[:mem:])) {
+          if constexpr (requested.found) {
+            atom_fields(w, obj.[:mem:], first);
+          } else {
+            extract_fields<FieldNames...>(w, obj.[:mem:], first);
+          }
+        }
+      } else if constexpr (requested.found) {
+        // Only serialize this field if it is in our list of requested fields
+        if (should_serialize<mem>(obj.[:mem:])) {
+          static constexpr std::string_view key = simdjson::detail::json_key_name(mem);
+          static constexpr auto first_key = std::define_static_string(
+              constevalutil::consteval_to_quoted_escaped(key) + ":");
+          static constexpr auto rest_key = std::define_static_string(
+              std::string(",") + constevalutil::consteval_to_quoted_escaped(key) + ":");
+          constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
+          constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
+          if (!w.ensure(rest_key_len)) { return; }
+          if (first) {
+            std::memcpy(w.ptr + w.pos, first_key, first_key_len);
+            w.pos += first_key_len;
+          } else {
+            std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
+            w.pos += rest_key_len;
+          }
+          first = false;
+          atom_member<mem>(w, obj.[:mem:]);
+        }
+      }
+    }
+  };
+}
+
+} // namespace annotation_detail
+
 // extract_from: Serialize only specific fields from a struct to JSON
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 void extract_from(string_builder &b, const T &obj) {
+  static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, false),
+                "extract_from: a requested field name does not match exactly one member of T (after rename, alias and skip)");
   writer w(b);
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '{';
   bool first = true;
-  // Iterate through all members of T using reflection
-  static constexpr auto members = std::define_static_array(std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()));
-  template for (constexpr auto mem : members) {
-    if constexpr (std::meta::is_public(mem)) {
-      static constexpr std::string_view key = std::define_static_string(std::meta::identifier_of(mem));
-
-      // Only serialize this field if it's in our list of requested fields
-      if constexpr (((FieldNames.view() == key) || ...)) {
-        static constexpr auto first_key = std::define_static_string(
-            constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
-        static constexpr auto rest_key = std::define_static_string(
-            std::string(",") + constevalutil::consteval_to_quoted_escaped(std::meta::identifier_of(mem)) + ":");
-        constexpr size_t first_key_len = std::char_traits<char>::length(first_key);
-        constexpr size_t rest_key_len = std::char_traits<char>::length(rest_key);
-        if (!w.ensure(rest_key_len)) { w.sync(); return; }
-        if (first) {
-          std::memcpy(w.ptr + w.pos, first_key, first_key_len);
-          w.pos += first_key_len;
-        } else {
-          std::memcpy(w.ptr + w.pos, rest_key, rest_key_len);
-          w.pos += rest_key_len;
-        }
-        first = false;
-        atom(w, obj.[:mem:]);
-      }
-    }
-  };
+  annotation_detail::extract_fields<FieldNames...>(w, obj, first);
 
   if (!w.ensure(1)) { w.sync(); return; }
   w.ptr[w.pos++] = '}';

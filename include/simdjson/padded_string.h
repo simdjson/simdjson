@@ -262,7 +262,9 @@ private:
  * @param s The padded_string instance.
  * @throw if there is an error with the underlying output stream. simdjson itself will not throw.
  */
-inline std::ostream& operator<<(std::ostream& out, const padded_string& s) { return out << s.data(); }
+inline std::ostream& operator<<(std::ostream& out, const padded_string& s) {
+  return out.write(s.data(), static_cast<std::streamsize>(s.size()));
+}
 
 #if SIMDJSON_EXCEPTIONS
 /**

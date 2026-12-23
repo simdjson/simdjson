@@ -18,7 +18,7 @@
 #define SIMDJSON_IMPLEMENTATION_ID_FOR(IMPL) SIMDJSON_CAT(SIMDJSON_IMPLEMENTATION_ID_, IMPL)
 #define SIMDJSON_IMPLEMENTATION_ID SIMDJSON_IMPLEMENTATION_ID_FOR(SIMDJSON_IMPLEMENTATION)
 
-#define SIMDJSON_IMPLEMENTATION_IS(IMPL) SIMDJSON_IMPLEMENTATION_ID == SIMDJSON_IMPLEMENTATION_ID_FOR(IMPL)
+#define SIMDJSON_IMPLEMENTATION_IS(IMPL) (SIMDJSON_IMPLEMENTATION_ID == SIMDJSON_IMPLEMENTATION_ID_FOR(IMPL))
 
 //
 // First, figure out which implementations can be run. Doing it here makes it so we don't have to worry about the order
@@ -40,23 +40,12 @@
 #define SIMDJSON_IMPLEMENTATION_ICELAKE ((SIMDJSON_IS_X86_64) && (SIMDJSON_AVX512_ALLOWED) && (SIMDJSON_COMPILER_SUPPORTS_VBMI2))
 #endif
 
-#ifdef _MSC_VER
-// To see why  (__BMI__) && (__PCLMUL__) && (__LZCNT__) are not part of this next line, see
-// https://github.com/simdjson/simdjson/issues/1247
-#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI2__))
+// Test every AVX-512 extension in the target region of simdjson/icelake/begin.h. Visual Studio does
+// not define all of these macros, so this is always 0 there: the kernel is selected at runtime.
+#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI__) && (__AVX512VBMI2__))
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 1
 #else
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 0
-#endif
-
-#else
-
-#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI2__))
-#define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 1
-#else
-#define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 0
-#endif
-
 #endif
 
 // Default Haswell to on if this is x86-64. Even if we're not compiled for it, it could be selected
@@ -172,6 +161,6 @@
 #endif // SIMDJSON_BUILTIN_IMPLEMENTATION
 
 #define SIMDJSON_BUILTIN_IMPLEMENTATION_ID SIMDJSON_IMPLEMENTATION_ID_FOR(SIMDJSON_BUILTIN_IMPLEMENTATION)
-#define SIMDJSON_BUILTIN_IMPLEMENTATION_IS(IMPL) SIMDJSON_BUILTIN_IMPLEMENTATION_ID == SIMDJSON_IMPLEMENTATION_ID_FOR(IMPL)
+#define SIMDJSON_BUILTIN_IMPLEMENTATION_IS(IMPL) (SIMDJSON_BUILTIN_IMPLEMENTATION_ID == SIMDJSON_IMPLEMENTATION_ID_FOR(IMPL))
 
 #endif // SIMDJSON_IMPLEMENTATION_DETECTION_H

@@ -750,8 +750,20 @@ if not validate_implementations():
     sys.exit(1)
 else:
     log("implementation validated")
-Amalgamator.amalgamate(AMAL_H, "simdjson.h", ['include'], timestamp, version).validate_all_files_used('include')
-Amalgamator.amalgamate(AMAL_C, "simdjson.cpp", ['src', 'include'], timestamp, version).validate_all_files_used('src')
+# Generate both files under temporary names and replace the outputs only once
+# both are validated, so that a failure leaves the previous pair in place.
+AMAL_H_TMP = AMAL_H + ".tmp"
+AMAL_C_TMP = AMAL_C + ".tmp"
+try:
+    Amalgamator.amalgamate(AMAL_H_TMP, "simdjson.h", ['include'], timestamp, version).validate_all_files_used('include')
+    Amalgamator.amalgamate(AMAL_C_TMP, "simdjson.cpp", ['src', 'include'], timestamp, version).validate_all_files_used('src')
+except BaseException:
+    for tmp in (AMAL_H_TMP, AMAL_C_TMP):
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    raise
+os.replace(AMAL_H_TMP, AMAL_H)
+os.replace(AMAL_C_TMP, AMAL_C)
 
 # copy the README and DEMOCPP
 if SCRIPTPATH != AMALGAMATE_OUTPUT_PATH:

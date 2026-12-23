@@ -181,8 +181,15 @@ parse_number(std::string_view json,
   // Note that we consider -0 to be an integer unless it has a decimal point or
   // exponent.
   if (is_float) {
-    auto [value, offset] =
-        number_parsing::parse_double(json.data(), json.data() + json.size());
+    // Parse a local copy: fast_float compares pointers to its input with
+    // nullptr, which GCC does not accept in a constant expression with
+    // -fsanitize=undefined when the input is a static string.
+    std::string number;
+    for (char c : json.substr(0, scope)) {
+      number.push_back(c);
+    }
+    auto [value, offset] = number_parsing::parse_double(
+        number.data(), number.data() + number.size());
     if (offset != scope) {
       simdjson_consteval_error(
           "Internal error: cannot agree on the character range of the float");
@@ -328,8 +335,9 @@ parse_string(std::string_view json) {
         }
         uint32_t low_bit = code_point_2 - 0xdc00;
         if (low_bit >> 10) {
-          // Not a valid low surrogate
+          // Not a valid low surrogate: it is decoded on its own next.
           code_point = substitution_code_point;
+          cursor -= 6;
         } else {
           code_point = ((code_point - 0xd800) << 10 | low_bit) + 0x10000;
         }

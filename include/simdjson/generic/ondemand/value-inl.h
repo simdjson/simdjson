@@ -327,6 +327,50 @@ simdjson_warn_unused simdjson_inline simdjson_result<number> value::get_number()
   return iter.get_number();
 }
 
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code value::visit(V &visitor) {
+  if (!iter.is_at_start()) { return OUT_OF_ORDER_ITERATION; }
+  json_iterator &json_iter = iter.json_iter();
+  const uint8_t *const json = iter.peek_start();
+  // The escaped strings of the value go where reading it would put them, so that the string
+  // buffer has room for them however many times the value is visited. Put the cursor back on
+  // every exit, including when the visitor throws.
+  uint8_t *&string_buf_loc = json_iter._string_buf_loc;
+  struct restore_string_buf {
+    uint8_t *&loc;
+    uint8_t *saved;
+    ~restore_string_buf() { loc = saved; }
+  } restore{string_buf_loc, string_buf_loc};
+  error_code error;
+  switch (*json) {
+    case '{': case '[':
+      error = json_iter.visit_container(visitor, iter.start_position(), size_t(iter.depth() - 1));
+      break;
+    // A scalar value is nested in a container: its parser reads inside the document, unless
+    // the value is the last token of an incomplete document.
+    case '"':
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      if (json_iter.allow_incomplete_json() &&
+          !raw_json_string_is_quote_terminated(json, uint32_t(json_iter.remaining_input_length(json)))) {
+        error = STRING_ERROR;
+        break;
+      }
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      error = json_iter.visit_string(json, false, visitor);
+      break;
+    default:
+#ifdef SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      if (json_iter.allow_incomplete_json()) {
+        error = json_iter.visit_scalar(json_iter.scalar_within_input(json), visitor);
+        break;
+      }
+#endif // SIMDJSON_EXPERIMENTAL_ALLOW_INCOMPLETE_JSON
+      error = json_iter.visit_scalar(json, visitor);
+      break;
+  }
+  return error;
+}
+
 simdjson_inline std::string_view value::raw_json_token() noexcept {
   return std::string_view(reinterpret_cast<const char*>(iter.peek_start()), iter.peek_start_length());
 }
@@ -737,6 +781,12 @@ simdjson_inline simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::opera
   return first;
 }
 #endif
+
+template <typename V>
+simdjson_warn_unused simdjson_inline error_code simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::visit(V &visitor) {
+  if (error()) { return error(); }
+  return first.visit(visitor);
+}
 
 simdjson_inline simdjson_result<std::string_view> simdjson_result<SIMDJSON_IMPLEMENTATION::ondemand::value>::raw_json_token() noexcept {
   if (error()) { return error(); }

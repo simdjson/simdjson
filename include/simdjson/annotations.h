@@ -42,6 +42,8 @@
 #include <string_view>
 #include <vector>
 
+#include "simdjson/constevalutil.h"
+
 namespace simdjson {
 
 // Structural compile-time string -- char array avoids the pointer-based
@@ -58,6 +60,10 @@ struct fixed_string {
 
     consteval bool operator==(const fixed_string&) const noexcept = default;
 };
+// Deduction guide: rename<"x"> and alias<"x"> deduce N from the literal, and
+// GCC's -Wctad-maybe-unsupported (on in developer builds) wants it spelled out.
+template <size_t N>
+fixed_string(const char (&)[N]) -> fixed_string<N>;
 
 /**
  * Naming conventions for simdjson::rename_all, mirroring serde's rename_all.
@@ -151,7 +157,8 @@ inline constexpr detail::skip_deserializing_tag skip_deserializing{};
 
 // Usage: [[= simdjson::skip_serializing_if<simdjson::is_none>]] std::optional<int> x;
 // The predicate is called with the member value; when it returns true, the key
-// is omitted from the output.
+// is omitted from the output. The predicate must not throw: an exception from
+// it can terminate the program.
 template <auto Predicate>
 inline constexpr detail::skip_serializing_if_t<Predicate> skip_serializing_if{};
 
@@ -326,18 +333,96 @@ consteval std::vector<std::string_view> json_key_names(std::meta::info entity) {
   return names;
 }
 
+// Whether extract_into (deserializing) or extract_from (serializing) may use
+// data member `mem`: public, not skipped in that direction, and non-const when
+// deserializing.
+consteval bool is_extractable_member(std::meta::info mem, bool deserializing) {
+  if (!std::meta::is_public(mem) || has_annotation(mem, ^^skip_tag)) { return false; }
+  if (deserializing) {
+    return !std::meta::is_const(mem) && !has_annotation(mem, ^^skip_deserializing_tag);
+  }
+  return !has_annotation(mem, ^^skip_serializing_tag);
+}
+
+// The JSON key accepted by data member or enumerator `entity` (its JSON key
+// after rename / rename_all, followed by its aliases) that is one of Requested.
+// `found` is a separate flag: with -fsanitize=undefined, GCC does not accept a
+// comparison of `key` with nullptr in a constant expression.
+struct requested_key_result {
+  bool found;
+  const char *key;
+};
+
+template <constevalutil::fixed_string... Requested>
+consteval requested_key_result requested_json_key(std::meta::info entity) {
+  for (std::string_view name : json_key_names(entity)) {
+    if (((name == Requested.view()) || ...)) {
+      return {true, std::define_static_string(name)};
+    }
+  }
+  return {false, nullptr};
+}
+
+#if !defined(__cpp_exceptions)
+// Without exceptions, consteval code cannot throw std::meta::exception. It
+// calls one of these functions instead: they are not constexpr, so the
+// constant evaluation fails and the compiler error names the function.
+inline void flatten_requires_a_member_that_is_not_a_reference() {}
+inline void flatten_requires_a_member_of_class_type() {}
+inline void transparent_requires_exactly_one_data_member() {}
+inline void flatten_requires_a_member_deserialized_member_by_member() {}
+#endif
+
 // The structure type of a member annotated with flatten.
 consteval std::meta::info flattened_type(std::meta::info mem) {
   if (std::meta::is_reference_type(std::meta::type_of(mem))) {
     // A reference member could refer back to the enclosing structure: the
     // flattening would never terminate.
+#if defined(__cpp_exceptions)
     throw std::meta::exception(u8"simdjson::flatten requires a member that is not a reference", mem);
+#else
+    flatten_requires_a_member_that_is_not_a_reference();
+#endif
   }
   std::meta::info type = std::meta::remove_cvref(std::meta::type_of(mem));
   if (!std::meta::is_class_type(type)) {
+#if defined(__cpp_exceptions)
     throw std::meta::exception(u8"simdjson::flatten requires a member of class type", mem);
+#else
+    flatten_requires_a_member_of_class_type();
+#endif
   }
   return type;
+}
+
+// Append the names that extract_into (deserializing) or extract_from accept for
+// the extractable members of `type`: the JSON keys and aliases of its members
+// and, for a flattened member, its own name followed by those of its members.
+consteval void append_extractable_names(std::meta::info type, bool deserializing, std::vector<std::string_view> &names) {
+  for (std::meta::info mem : std::meta::nonstatic_data_members_of(type, std::meta::access_context::unchecked())) {
+    if (!is_extractable_member(mem, deserializing)) { continue; }
+    for (std::string_view name : json_key_names(mem)) { names.push_back(name); }
+    if (has_annotation(mem, ^^flatten_tag)) {
+      append_extractable_names(flattened_type(mem), deserializing, names);
+    }
+  }
+}
+
+// True when each of Requested is accepted by exactly one extractable member of
+// `type` (see append_extractable_names).
+template <constevalutil::fixed_string... Requested>
+consteval bool requested_json_keys_match_members(std::meta::info type, bool deserializing) {
+  std::vector<std::string_view> accepted;
+  append_extractable_names(type, deserializing, accepted);
+  std::string_view requested[] = {Requested.view()...};
+  for (std::string_view name : requested) {
+    size_t matches = 0;
+    for (std::string_view key : accepted) {
+      if (key == name) { matches++; }
+    }
+    if (matches != 1) { return false; }
+  }
+  return true;
 }
 
 // The single data member of a structure annotated with transparent: the only
@@ -348,7 +433,11 @@ consteval std::meta::info transparent_member(std::meta::info type) {
     if (!has_annotation(mem, ^^skip_tag)) { members.push_back(mem); }
   }
   if (members.size() != 1) {
+#if defined(__cpp_exceptions)
     throw std::meta::exception(u8"simdjson::transparent requires exactly one data member (not counting skipped members)", type);
+#else
+    transparent_requires_exactly_one_data_member();
+#endif
   }
   return members[0];
 }

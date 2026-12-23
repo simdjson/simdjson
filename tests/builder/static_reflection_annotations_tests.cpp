@@ -58,7 +58,7 @@ struct [[= simdjson::default_value]] AllDefaults {
   bool secure = false;
 };
 
-int make_timeout() { return 30; }
+int make_timeout() noexcept { return 30; }
 
 struct DefaultFrom {
   std::string name = "";
@@ -71,7 +71,7 @@ struct yes_no {
   static void serialize(simdjson::builder::string_builder &b, const bool &v) {
     b.append_raw(v ? "\"yes\"" : "\"no\"");
   }
-  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) noexcept {
     std::string_view s;
     SIMDJSON_TRY(v.get_string().get(s));
     if (s == "yes") { out = true; return simdjson::SUCCESS; }
@@ -237,6 +237,30 @@ simdjson::error_code parse_as(const std::string &json, T &out) {
   simdjson::padded_string padded(json);
   SIMDJSON_TRY(parser.iterate(padded).get(doc));
   return doc.get<T>().get(out);
+}
+
+// extract_into through a document into a fresh T, then through an object into
+// `out`: when `out` is fresh too, both must agree.
+template <simdjson::constevalutil::fixed_string... Names, typename T>
+simdjson::error_code extract_as(const std::string &json, T &out) {
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::padded_string padded(json);
+  T from_document{};
+  SIMDJSON_TRY(parser.iterate(padded).get(doc));
+  simdjson::error_code document_error = doc.extract_into<Names...>(from_document);
+  simdjson::ondemand::object obj;
+  SIMDJSON_TRY(parser.iterate(padded).get(doc));
+  SIMDJSON_TRY(doc.get_object().get(obj));
+  simdjson::error_code object_error = obj.extract_into<Names...>(out);
+  if (document_error != object_error) { return simdjson::UNEXPECTED_ERROR; }
+  if (!object_error) {
+    std::string a, b;
+    SIMDJSON_TRY(simdjson::to_json(from_document).get(a));
+    SIMDJSON_TRY(simdjson::to_json(out).get(b));
+    if (a != b) { return simdjson::UNEXPECTED_ERROR; }
+  }
+  return object_error;
 }
 #endif // SIMDJSON_STATIC_REFLECTION
 
@@ -405,6 +429,15 @@ bool skip_serializing_if_test() {
   partial.count = 9;
   ASSERT_SUCCESS(simdjson::to_json(partial).get(out));
   ASSERT_EQUAL(out, R"({"count":9,"always":0})");
+  // extract_from applies the same predicates to the requested members.
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "values", "count", "always">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({"always":0})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "note", "count">(empty).get(out)));
+  ASSERT_EQUAL(out, R"({})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "count", "always">(partial).get(out)));
+  ASSERT_EQUAL(out, R"({"count":9,"always":0})");
+  ASSERT_SUCCESS((simdjson::extract_from<"maybe", "values", "note">(full).get(out)));
+  ASSERT_EQUAL(out, R"({"maybe":1,"values":[2,3],"note":"hi"})");
 #endif
   TEST_SUCCEED();
 }
@@ -463,6 +496,8 @@ bool with_adapter_test() {
 #if SIMDJSON_STATIC_REFLECTION
   std::string out;
   ASSERT_SUCCESS(simdjson::to_json(WithAdapters{true, 12}).get(out));
+  ASSERT_EQUAL(out, R"({"enabled":"yes","id":"12"})");
+  ASSERT_SUCCESS((simdjson::extract_from<"id", "enabled">(WithAdapters{true, 12}).get(out)));
   ASSERT_EQUAL(out, R"({"enabled":"yes","id":"12"})");
   WithAdapters w;
   // int_as_string has no deserialize: the default (a JSON number) applies.
@@ -663,6 +698,117 @@ bool flatten_deny_unknown_fields_test() {
   TEST_SUCCEED();
 }
 
+bool extract_annotations_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  // with<Adapter> applies to the requested members.
+  WithAdapters w;
+  ASSERT_SUCCESS((extract_as<"enabled", "id">(R"({"enabled":"yes","id":4})", w)));
+  ASSERT_EQUAL(w.enabled, true);
+  ASSERT_EQUAL(w.id, 4);
+  ASSERT_ERROR((extract_as<"enabled">(R"({"enabled":true})", w)), simdjson::INCORRECT_TYPE);
+  // A member with a default may be absent; a present key replaces the default.
+  Settings s;
+  ASSERT_SUCCESS((extract_as<"host", "port", "tags">(R"({"host":"h"})", s)));
+  ASSERT_EQUAL(s.port, 8080);
+  ASSERT_EQUAL(s.tags.size(), 1);
+  ASSERT_SUCCESS((extract_as<"host", "tags">(R"({"host":"h","tags":["a","b"]})", s)));
+  ASSERT_EQUAL(s.tags.size(), 2);
+  ASSERT_EQUAL(s.tags[0], "a");
+  ASSERT_ERROR((extract_as<"host", "port">(R"({"port":1})", s)), simdjson::NO_SUCH_FIELD);
+  DefaultFrom d;
+  ASSERT_SUCCESS((extract_as<"name", "timeout">(R"({"name":"x"})", d)));
+  ASSERT_EQUAL(d.timeout, 30);
+  ASSERT_EQUAL(d.role, ""); // not requested
+#endif
+  TEST_SUCCEED();
+}
+
+struct AliasedDefault {
+  [[= simdjson::default_value]] [[= simdjson::alias<"p">]] int port = 8080;
+  [[= simdjson::alias<"h">]] std::string host{};
+  [[= simdjson::alias<"n">]] std::optional<int> note{};
+};
+
+bool extract_alias_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  // A requested member is looked up under all of its keys, as get() does.
+  AliasedDefault a;
+  ASSERT_SUCCESS((extract_as<"port", "host", "note">(R"({"p":1,"h":"x","n":2})", a)));
+  ASSERT_EQUAL(a.port, 1);
+  ASSERT_EQUAL(a.host, "x");
+  ASSERT_EQUAL(*a.note, 2);
+  // Requested by an alias, present under the JSON key.
+  AliasedDefault b;
+  ASSERT_SUCCESS((extract_as<"p", "h">(R"({"port":3,"host":"y"})", b)));
+  ASSERT_EQUAL(b.port, 3);
+  ASSERT_EQUAL(b.host, "y");
+  // Two names of the same member.
+  AliasedDefault c;
+  ASSERT_SUCCESS((extract_as<"port", "p", "host", "h">(R"({"p":4,"h":"z"})", c)));
+  ASSERT_EQUAL(c.port, 4);
+  ASSERT_EQUAL(c.host, "z");
+  // No key is present.
+  AliasedDefault d;
+  ASSERT_SUCCESS((extract_as<"port">(R"({})", d)));
+  ASSERT_EQUAL(d.port, 8080);
+  ASSERT_ERROR((extract_as<"host">(R"({"p":1})", d)), simdjson::NO_SUCH_FIELD);
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  simdjson::padded_string empty(std::string_view("{}"));
+  ASSERT_SUCCESS(parser.iterate(empty).get(doc));
+  d.note = 5;
+  ASSERT_SUCCESS(doc.extract_into<"note">(d));
+  ASSERT_FALSE(d.note.has_value());
+#endif
+  TEST_SUCCEED();
+}
+
+bool extract_flatten_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  // Requesting a flattened member requests all of its members, read from the
+  // enclosing object as get() reads them.
+  const std::string page_json = R"({"id":1,"limit":10,"offset":20,"requestId":"r1","span":"s1"})";
+  UserPage q{};
+  ASSERT_SUCCESS((extract_as<"id", "page">(page_json, q)));
+  ASSERT_EQUAL(q.id, 1);
+  ASSERT_EQUAL(q.page.limit, 10);
+  ASSERT_EQUAL(q.page.offset, 20);
+  ASSERT_EQUAL(q.trace.span_id, ""); // not requested
+  UserPage t{};
+  ASSERT_SUCCESS((extract_as<"trace">(page_json, t)));
+  ASSERT_EQUAL(t.trace.meta.request_id, "r1");
+  ASSERT_EQUAL(t.trace.meta.retry_count, 0);
+  ASSERT_EQUAL(t.trace.span_id, "s1");
+  ASSERT_EQUAL(t.page.limit, 0); // not requested
+  ASSERT_ERROR((extract_as<"page">(R"({"limit":10})", t)), simdjson::NO_SUCH_FIELD);
+#endif
+  TEST_SUCCEED();
+}
+
+bool extract_flatten_member_key_test() {
+  TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+  // A member of a flattened member can also be requested by its own key.
+  UserPage o{};
+  ASSERT_SUCCESS((extract_as<"offset", "requestId">(R"({"id":1,"limit":10,"offset":20,"requestId":"r1","span":"s1"})", o)));
+  ASSERT_EQUAL(o.page.offset, 20);
+  ASSERT_EQUAL(o.page.limit, 0);
+  ASSERT_EQUAL(o.trace.meta.request_id, "r1");
+  // extract_from writes a requested flattened member inline, as to_json does.
+  std::string out;
+  ASSERT_SUCCESS((simdjson::extract_from<"id", "page">(make_user_page()).get(out)));
+  ASSERT_EQUAL(out, R"({"id":1,"limit":10,"offset":20})");
+  ASSERT_SUCCESS((simdjson::extract_from<"trace">(make_user_page()).get(out)));
+  ASSERT_EQUAL(out, R"({"requestId":"r1","retryCount":2,"span_id":"s1"})");
+  ASSERT_SUCCESS((simdjson::extract_from<"offset", "span_id">(make_user_page()).get(out)));
+  ASSERT_EQUAL(out, R"({"offset":20,"span_id":"s1"})");
+#endif
+  TEST_SUCCEED();
+}
+
 bool default_replaces_container_test() {
   TEST_START();
 #if SIMDJSON_STATIC_REFLECTION
@@ -781,6 +927,10 @@ bool run_all() {
       && flatten_roundtrip_test()
       && flatten_deserialize_test()
       && flatten_deny_unknown_fields_test()
+      && extract_annotations_test()
+      && extract_alias_test()
+      && extract_flatten_test()
+      && extract_flatten_member_key_test()
       && default_replaces_container_test()
       && escaped_keys_test()
       && deny_unknown_fields_roundtrip_test()

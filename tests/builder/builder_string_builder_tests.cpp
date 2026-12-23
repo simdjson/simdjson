@@ -11,6 +11,7 @@
 
 #if SIMDJSON_SUPPORTS_RANGES
 #include <ranges>
+#include <span>
 #endif
 
 using namespace simdjson;
@@ -164,6 +165,58 @@ bool append_float() {
   TEST_SUCCEED();
 }
 
+bool append_double_formatting() {
+  TEST_START();
+  struct expectation {
+    double value;
+    const char *text;
+  };
+  const expectation cases[] = {
+      {0.0, "0.0"},
+      {-0.0, "-0.0"},
+      {1.0, "1.0"},
+      {-1.5, "-1.5"},
+      {0.1, "0.1"},
+      {0.3, "0.3"},
+      {0.5, "0.5"},
+      {4.35, "4.35"},
+      {40.1, "40.1"},
+      {100.0, "100.0"},
+      {-123.456, "-123.456"},
+      {1.0 / 3.0, "0.3333333333333333"},
+      {123456789.0, "123456789.0"},
+      {1e14, "100000000000000.0"},
+      {123456789012345.6, "123456789012345.6"},
+      {999999999999999.9, "999999999999999.9"},
+      {1e15, "1e+15"},
+      {1.5e15, "1.5e+15"},
+      {9007199254740993.0, "9.007199254740992e+15"},
+      {1e16, "1e+16"},
+      {1e21, "1e+21"},
+      {1e23, "1e+23"},
+      {0.001, "0.001"},
+      {0.0001, "0.0001"},
+      {0.00012345, "0.00012345"},
+      {1e-5, "1e-05"},
+      {1.5e-7, "1.5e-07"},
+      {1e100, "1e+100"},
+      {1e-100, "1e-100"},
+      {1.2345678901234567e-300, "1.2345678901234568e-300"},
+      {2.2250738585072014e-308, "2.2250738585072014e-308"},
+      {2.225073858507201e-308, "2.225073858507201e-308"},
+      {5e-324, "5e-324"},
+      {1.7976931348623157e308, "1.7976931348623157e+308"},
+  };
+  for (const expectation &c : cases) {
+    simdjson::builder::string_builder sb;
+    sb.append(c.value);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, c.text);
+  }
+  TEST_SUCCEED();
+}
+
 #if SIMDJSON_ENABLE_NAN_INF
 bool append_nan() {
   TEST_START();
@@ -296,6 +349,32 @@ bool nan_inf_roundtrip() {
   ASSERT_EQUAL(index, expected.size());
   TEST_SUCCEED();
 }
+#else
+// Without SIMDJSON_ENABLE_NAN_INF, NaN and Infinity are written as null.
+bool nan_inf_as_null() {
+  TEST_START();
+  simdjson::builder::string_builder sb;
+  sb.start_array();
+  sb.append(1.5);
+  sb.append_comma();
+  sb.append(std::numeric_limits<double>::quiet_NaN());
+  sb.append_comma();
+  sb.append(std::numeric_limits<double>::infinity());
+  sb.append_comma();
+  sb.append(-std::numeric_limits<double>::infinity());
+  sb.append_comma();
+  sb.append(std::numeric_limits<float>::quiet_NaN());
+  sb.append_comma();
+  sb.append(-std::numeric_limits<float>::infinity());
+  sb.end_array();
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[1.5,null,null,null,null,null]");
+  simdjson::dom::parser parser;
+  simdjson::dom::element doc;
+  ASSERT_SUCCESS(parser.parse(p).get(doc));
+  TEST_SUCCEED();
+}
 #endif // SIMDJSON_ENABLE_NAN_INF
 
 bool append_null() {
@@ -408,6 +487,28 @@ bool escape_write_string_escaped_exhaustive() {
   for (int c = 0; c < 32; c++) {
     ASSERT_TRUE(check_escape_matches_reference(std::string(1, char(c))));
   }
+  // Exercise every control character (both 2-byte and 6-byte \u00XX escapes)
+  // through the SIMD block-escape and overlapping tail paths, in addition to
+  // the single-byte loop above.
+  {
+    std::string all_controls;
+    all_controls.reserve(32);
+    for (int c = 0; c < 32; c++) {
+      all_controls.push_back(char(c));
+    }
+    ASSERT_TRUE(check_escape_matches_reference(all_controls));
+    std::string tail_controls;
+    tail_controls.reserve(33);
+    tail_controls.push_back('a');
+    tail_controls.append(all_controls);
+    ASSERT_TRUE(check_escape_matches_reference(tail_controls));
+    std::string padded_controls;
+    padded_controls.reserve(64);
+    padded_controls.append(16, 'a');
+    padded_controls.append(all_controls);
+    padded_controls.append(16, 'z');
+    ASSERT_TRUE(check_escape_matches_reference(padded_controls));
+  }
 
   ASSERT_TRUE(check_escape_matches_reference(std::string(32, '"')));
   ASSERT_TRUE(check_escape_matches_reference(std::string(32, '\\')));
@@ -498,6 +599,55 @@ bool various_unsigned_integers() {
     ASSERT_SUCCESS(result);
     ASSERT_EQUAL(p, expected);
   }
+  TEST_SUCCEED();
+}
+
+// Every digit count, at the edges where it changes, appended one after the
+// other to the same builder.
+bool integer_digit_boundaries() {
+  TEST_START();
+  std::vector<uint64_t> values = {0, (std::numeric_limits<uint64_t>::max)(),
+                                  (std::numeric_limits<uint64_t>::max)() - 1};
+  uint64_t power = 1;
+  for (int digits = 1; digits <= 20; digits++) {
+    values.push_back(power - 1);
+    values.push_back(power);
+    values.push_back(power + 1);
+    if (digits < 20) {
+      power *= 10;
+    }
+  }
+  for (int bits = 0; bits < 64; bits++) {
+    values.push_back((uint64_t(1) << bits) - 1);
+    values.push_back(uint64_t(1) << bits);
+  }
+  simdjson::builder::string_builder unsigned_sb;
+  simdjson::builder::string_builder signed_sb;
+  std::string unsigned_expected;
+  std::string signed_expected;
+  for (uint64_t value : values) {
+    unsigned_sb.append(value);
+    unsigned_sb.append_comma();
+    unsigned_expected.append(std::to_string(value));
+    unsigned_expected.push_back(',');
+    if (value <= uint64_t((std::numeric_limits<int64_t>::max)())) {
+      signed_sb.append(int64_t(value));
+      signed_sb.append_comma();
+      signed_sb.append(-int64_t(value));
+      signed_sb.append_comma();
+      signed_expected.append(std::to_string(int64_t(value)));
+      signed_expected.push_back(',');
+      signed_expected.append(std::to_string(-int64_t(value)));
+      signed_expected.push_back(',');
+    }
+  }
+  signed_sb.append((std::numeric_limits<int64_t>::min)());
+  signed_expected.append(std::to_string((std::numeric_limits<int64_t>::min)()));
+  std::string_view p;
+  ASSERT_SUCCESS(unsigned_sb.view().get(p));
+  ASSERT_EQUAL(p, unsigned_expected);
+  ASSERT_SUCCESS(signed_sb.view().get(p));
+  ASSERT_EQUAL(p, signed_expected);
   TEST_SUCCEED();
 }
 
@@ -876,6 +1026,12 @@ bool serialize_optional() {
   result = sb.view().get(p);
   ASSERT_SUCCESS(result);
   ASSERT_EQUAL(p, "null");
+  sb.clear();
+  std::optional<int> optional_int = 3;
+  sb.append(optional_int);
+  result = sb.view().get(p);
+  ASSERT_SUCCESS(result);
+  ASSERT_EQUAL(p, "3");
   TEST_SUCCEED();
 }
 
@@ -998,6 +1154,400 @@ bool ranges_test() {
   ASSERT_EQUAL(s, "[2.0,4.0,6.0,8.0]");
   TEST_SUCCEED();
 }
+template <typename R>
+std::string append_to_json(const R &range) {
+  simdjson::builder::string_builder sb;
+  sb.append(range);
+  std::string_view p;
+  if (sb.view().get(p)) {
+    return "error";
+  }
+  return std::string(p);
+}
+
+// The same values through the generic range path, which takes a range that is
+// not contiguous.
+template <typename T>
+std::string generic_to_json(const std::vector<T> &v) {
+  return append_to_json(v | std::views::transform([](T x) { return x; }));
+}
+
+bool integer_array_test() {
+  TEST_START();
+  ASSERT_EQUAL(append_to_json(std::vector<int>{}), "[]");
+  ASSERT_EQUAL(append_to_json(std::vector<int>{7}), "[7]");
+  ASSERT_EQUAL(append_to_json(std::vector<int64_t>{0, -1, 9, 10, -99, 100}),
+               "[0,-1,9,10,-99,100]");
+  std::vector<int64_t> i64{(std::numeric_limits<int64_t>::min)(),
+                           (std::numeric_limits<int64_t>::max)()};
+  ASSERT_EQUAL(append_to_json(i64),
+               "[-9223372036854775808,9223372036854775807]");
+  ASSERT_EQUAL(append_to_json(std::vector<uint64_t>{
+                   0, (std::numeric_limits<uint64_t>::max)()}),
+               "[0,18446744073709551615]");
+  ASSERT_EQUAL(append_to_json(std::vector<int16_t>{-32768, 32767}),
+               "[-32768,32767]");
+  ASSERT_EQUAL(append_to_json(std::vector<uint16_t>{0, 65535}), "[0,65535]");
+  ASSERT_EQUAL(append_to_json(std::vector<int32_t>{
+                   (std::numeric_limits<int32_t>::min)(),
+                   (std::numeric_limits<int32_t>::max)()}),
+               "[-2147483648,2147483647]");
+  ASSERT_EQUAL(append_to_json(std::array<unsigned, 3>{1, 22, 333}),
+               "[1,22,333]");
+  ASSERT_EQUAL(append_to_json(std::span<const int64_t>(i64).subspan(1)),
+               "[9223372036854775807]");
+  // A contiguous range without a size takes the generic path.
+  std::vector<int> head{1, 2, 3, 9, 1};
+  ASSERT_EQUAL(append_to_json(head | std::views::take_while(
+                                         [](int x) { return x < 5; })),
+               "[1,2,3]");
+  TEST_SUCCEED();
+}
+
+bool integer_array_matches_generic_path() {
+  TEST_START();
+  uint64_t state = 12345;
+  auto next = [&state]() {
+    state = state * 6364136223846793005ULL + 1442695040888963407ULL;
+    return state;
+  };
+  // The large sizes span several reserved blocks.
+  for (size_t n : {size_t(1), size_t(2), size_t(1000), size_t(120000),
+                   size_t(300000)}) {
+    std::vector<int64_t> i64(n);
+    for (auto &x : i64) {
+      uint64_t r = next();
+      x = int64_t(r) >> (r % 64);
+    }
+    ASSERT_EQUAL(append_to_json(i64), generic_to_json(i64));
+    std::vector<uint32_t> u32(n);
+    for (auto &x : u32) {
+      uint64_t r = next();
+      x = uint32_t(r >> (r % 64));
+    }
+    ASSERT_EQUAL(append_to_json(u32), generic_to_json(u32));
+    std::vector<int16_t> i16(n);
+    for (auto &x : i16) {
+      x = int16_t(next());
+    }
+    ASSERT_EQUAL(append_to_json(i16), generic_to_json(i16));
+  }
+  TEST_SUCCEED();
+}
+
+bool integer_array_after_other_content() {
+  TEST_START();
+  simdjson::builder::string_builder sb(1);
+  sb.start_array();
+  sb.append(std::vector<int>{1, -2});
+  sb.append_comma();
+  sb.append(std::vector<uint64_t>{});
+  sb.append_comma();
+  sb.append(std::vector<short>{3});
+  sb.end_array();
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[[1,-2],[],[3]]");
+  TEST_SUCCEED();
+}
+
+// The integer writer may write past the last digit of a short value. A
+// builder that starts with one byte reserves exactly the bound, so the last
+// element ends near the end of the buffer.
+bool integer_array_short_last_element() {
+  TEST_START();
+  auto exact_to_json = [](const auto &range) {
+    simdjson::builder::string_builder sb(1);
+    sb.append(range);
+    std::string_view p;
+    return sb.view().get(p) ? std::string("error") : std::string(p);
+  };
+  for (size_t n = 1; n <= 40; n++) {
+    std::vector<uint16_t> u16(n, 65535);
+    std::vector<int16_t> i16(n, -32768);
+    std::vector<uint32_t> u32(n, (std::numeric_limits<uint32_t>::max)());
+    std::vector<int64_t> i64(n, (std::numeric_limits<int64_t>::min)());
+    std::vector<uint64_t> u64(n, (std::numeric_limits<uint64_t>::max)());
+    for (int last : {0, 7, 42, 999, 9999}) {
+      u16.back() = uint16_t(last);
+      i16.back() = int16_t(-last);
+      u32.back() = uint32_t(last);
+      i64.back() = -last;
+      u64.back() = uint64_t(last);
+      ASSERT_EQUAL(exact_to_json(u16), generic_to_json(u16));
+      ASSERT_EQUAL(exact_to_json(i16), generic_to_json(i16));
+      ASSERT_EQUAL(exact_to_json(u32), generic_to_json(u32));
+      ASSERT_EQUAL(exact_to_json(i64), generic_to_json(i64));
+      ASSERT_EQUAL(exact_to_json(u64), generic_to_json(u64));
+    }
+  }
+  TEST_SUCCEED();
+}
+
+bool integer_array_bounded_reservation() {
+  TEST_START();
+  // Two bytes per element are written, while the bound is 21 bytes per element.
+  std::vector<int64_t> zeros(1000000, 0);
+  simdjson::builder::string_builder sb;
+  sb.append(zeros);
+  ASSERT_EQUAL(sb.size(), 2 * zeros.size() + 1);
+  ASSERT_TRUE(sb.unsafe_capacity() <= 2 * (sb.size() + (size_t(1) << 20)));
+  TEST_SUCCEED();
+}
+
+// Reports a size larger than its storage. Only the first block is read: the
+// reservation for the rest overflows size_t and must fail the builder.
+struct oversized_uint16_range {
+  const uint16_t *first;
+  size_t reported;
+  const uint16_t *data() const { return first; }
+  const uint16_t *begin() const { return first; }
+  const uint16_t *end() const { return first; }
+  size_t size() const { return reported; }
+};
+
+bool integer_array_reservation_overflow() {
+  TEST_START();
+  constexpr size_t block = (size_t(1) << 20) / 6;
+  std::vector<uint16_t> zeros(block, 0);
+  // Three bytes per element on average after the first block of zeros.
+  oversized_uint16_range r{zeros.data(), block + (std::numeric_limits<size_t>::max)() / 3};
+  simdjson::builder::string_builder sb;
+  sb.append(r);
+  std::string_view v;
+  ASSERT_ERROR(sb.view().get(v), simdjson::OUT_OF_CAPACITY);
+  TEST_SUCCEED();
+}
+
+bool contiguous_integer_arrays() {
+  TEST_START();
+  simdjson::builder::string_builder sb(1);
+  std::vector<int64_t> v = {0, -1, (std::numeric_limits<int64_t>::min)(),
+                            (std::numeric_limits<int64_t>::max)()};
+  sb.append(v);
+  std::array<uint16_t, 2> a = {7, 65535};
+  sb.append(a);
+  std::vector<int> empty;
+  sb.append(empty);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[0,-1,-9223372036854775808,9223372036854775807][7,65535][]");
+  TEST_SUCCEED();
+}
+
+bool contiguous_string_arrays() {
+  TEST_START();
+  simdjson::builder::string_builder sb;
+  std::vector<std::string> v = {"a\"b", "\n", "", std::string(1, '\x01'), "\\"};
+  sb.append(v);
+  std::vector<std::string_view> sv = {"x", "y"};
+  sb.append(sv);
+  std::array<std::string, 1> one = {"z"};
+  sb.append(one);
+  std::vector<std::string> empty;
+  sb.append(empty);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[\"a\\\"b\",\"\\n\",\"\",\"\\u0001\",\"\\\\\"][\"x\",\"y\"][\"z\"][]");
+  TEST_SUCCEED();
+}
+
+// Element sizes whose reservation plus the current position overflows
+// size_t. Only the sizes are read before the reservation fails.
+bool contiguous_string_arrays_reservation_overflow() {
+  TEST_START();
+  constexpr size_t max = (std::numeric_limits<size_t>::max)();
+  // Largest unescaped size whose 1/16 slack still fits in size_t. The
+  // reservation is then within 17 bytes of max, below the prefix length.
+  size_t bytes = max - max / 17 - 64;
+  while ((bytes + 1) <= max - (bytes + 1) / 16) {
+    bytes++;
+  }
+  const size_t count = 6;
+  const size_t payload = bytes - 2 - 3 * count;
+  static const char storage = 'a';
+  std::vector<std::string_view> v;
+  for (size_t i = 0; i < count; i++) {
+    v.emplace_back(&storage, payload / count + (i == 0 ? payload % count : 0));
+  }
+  simdjson::builder::string_builder sb;
+  sb.append_raw(std::string(32, ' '));
+  sb.append(v);
+  std::string_view p;
+  ASSERT_ERROR(sb.view().get(p), simdjson::OUT_OF_CAPACITY);
+  TEST_SUCCEED();
+}
+
+// Escapes beyond the reserved size, around the 512-byte side-buffer limit,
+// starting from every small initial capacity.
+bool contiguous_string_arrays_growth() {
+  TEST_START();
+  std::vector<std::string> v;
+  for (size_t len : {size_t(0), size_t(1), size_t(100), size_t(511), size_t(512),
+                     size_t(513), size_t(1000)}) {
+    v.push_back(std::string(len, 'a'));
+    v.push_back(std::string(len, '"'));
+    v.push_back(std::string(len, '\x1f'));
+  }
+  std::string prefix(37, ' ');
+  simdjson::builder::string_builder ref;
+  ref.append_raw(prefix);
+  ref.start_array();
+  for (size_t i = 0; i < v.size(); i++) {
+    if (i) {
+      ref.append_comma();
+    }
+    ref.escape_and_append_with_quotes(v[i]);
+  }
+  ref.end_array();
+  std::string_view expected;
+  ASSERT_SUCCESS(ref.view().get(expected));
+  for (size_t cap = 1; cap <= expected.size() + 1; cap += (cap < 4200 ? 1 : 997)) {
+    simdjson::builder::string_builder sb(cap);
+    sb.append_raw(prefix);
+    sb.append(v);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, expected);
+  }
+  TEST_SUCCEED();
+}
+
+bool contiguous_cstr_arrays() {
+  TEST_START();
+  simdjson::builder::string_builder sb;
+  std::vector<const char *> v = {"a\"b", "\n", "", "\x01", "\\"};
+  sb.append(v);
+
+  // Mutable char* elements, std::array, std::span, C-style array, and empty.
+  std::string m1 = "hello";
+  std::string m2 = "w\"rld";
+  std::vector<char *> mv = {m1.data(), m2.data()};
+  sb.append(mv);
+
+  std::array<const char *, 2> arr = {"x", "y"};
+  sb.append(arr);
+
+  std::span<const char *const> sp(arr);
+  sb.append(sp);
+
+  const char *c_arr[2] = {"p", "q"};
+  sb.append(c_arr);
+
+  std::vector<const char *> empty;
+  sb.append(empty);
+
+  // Single empty C-string exercises the 2 + 3 * n minimum reservation boundary.
+  std::vector<const char *> one_empty = {""};
+  sb.append(one_empty);
+
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(
+      p,
+      "[\"a\\\"b\",\"\\n\",\"\",\"\\u0001\",\"\\\\\"][\"hello\",\"w\\\"rld\"][\"x\",\"y\"][\"x\",\"y\"][\"p\",\"q\"][][\"\"]");
+
+  // A char array itself must still serialize as a single JSON string.
+  simdjson::builder::string_builder sb_lit;
+  const char literal[4] = "abc";
+  sb_lit.append(literal);
+  ASSERT_SUCCESS(sb_lit.view().get(p));
+  ASSERT_EQUAL(p, "\"abc\"");
+
+  // Verify simdjson::to_json (both fresh and reused output string).
+  std::string out;
+  ASSERT_SUCCESS(simdjson::to_json(v).get(out));
+  ASSERT_EQUAL(out, "[\"a\\\"b\",\"\\n\",\"\",\"\\u0001\",\"\\\\\"]");
+  ASSERT_SUCCESS(simdjson::to_json(arr, out));
+  ASSERT_EQUAL(out, "[\"x\",\"y\"]");
+  ASSERT_SUCCESS(simdjson::to_json(empty, out));
+  ASSERT_EQUAL(out, "[]");
+  TEST_SUCCEED();
+}
+
+// Growth and slow-path coverage for contiguous C-string ranges across lengths
+// around the 512-byte stack buffer threshold, starting from small capacities.
+bool contiguous_cstr_arrays_growth() {
+  TEST_START();
+  std::vector<std::string> storage;
+  for (size_t len : {size_t(0), size_t(1), size_t(100), size_t(511), size_t(512),
+                     size_t(513), size_t(1000)}) {
+    storage.push_back(std::string(len, 'a'));
+    storage.push_back(std::string(len, '"'));
+    storage.push_back(std::string(len, '\x1f'));
+  }
+  std::vector<const char *> ptrs;
+  ptrs.reserve(storage.size());
+  for (const auto &s : storage) {
+    ptrs.push_back(s.c_str());
+  }
+  std::string prefix(37, ' ');
+  simdjson::builder::string_builder ref;
+  ref.append_raw(prefix);
+  ref.start_array();
+  for (size_t i = 0; i < ptrs.size(); i++) {
+    if (i) {
+      ref.append_comma();
+    }
+    ref.escape_and_append_with_quotes(ptrs[i]);
+  }
+  ref.end_array();
+  std::string_view expected;
+  ASSERT_SUCCESS(ref.view().get(expected));
+  for (size_t cap = 0; cap <= expected.size() + 1; cap += (cap < 4200 ? 1 : 997)) {
+    simdjson::builder::string_builder sb(cap);
+    sb.append_raw(prefix);
+    sb.append(ptrs);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, expected);
+  }
+  // Empty array on a zero-capacity builder must reserve room for "[]".
+  {
+    simdjson::builder::string_builder sb(0);
+    std::vector<const char *> empty;
+    sb.append(empty);
+    std::string_view p;
+    ASSERT_SUCCESS(sb.view().get(p));
+    ASSERT_EQUAL(p, "[]");
+  }
+  TEST_SUCCEED();
+}
+
+// A null-terminated list of C strings (like argv): its sentinel is not a
+// pointer and its size() is not const, so only the non-const range is sized.
+struct cstr_null_sentinel {
+  friend bool operator==(const char *const *p, cstr_null_sentinel) {
+    return *p == nullptr;
+  }
+};
+struct cstr_null_terminated_list {
+  const char *const *items;
+  const char *const *begin() const { return items; }
+  cstr_null_sentinel end() const { return {}; }
+  size_t size() {
+    size_t n = 0;
+    while (items[n] != nullptr) {
+      n++;
+    }
+    return n;
+  }
+};
+
+bool contiguous_cstr_arrays_unsized_const() {
+  TEST_START();
+  static_assert(std::ranges::sized_range<cstr_null_terminated_list>);
+  static_assert(!std::ranges::sized_range<const cstr_null_terminated_list>);
+  const char *items[] = {"a", "b\"c", nullptr};
+  const cstr_null_terminated_list list{items};
+  simdjson::builder::string_builder sb(0);
+  sb.append(list);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[\"a\",\"b\\\"c\"]");
+  TEST_SUCCEED();
+}
+
 bool double_double_test() {
   TEST_START();
   std::vector<std::vector<double>> c = {{1.0, 2.0}, {3.0, 4.0}};
@@ -1026,6 +1576,32 @@ bool double_double_test_to_string() {
   ASSERT_EQUAL(s, "[[1.0,2.0],[3.0,4.0]]");
   TEST_SUCCEED();
 }
+// A char in a container or an optional is a one-character string, as in
+// append_key_value(), not a raw character.
+bool char_values_test() {
+  TEST_START();
+  std::vector<char> c = {'a', '"', '\n'};
+  simdjson::builder::string_builder sb;
+  sb.append(c);
+  std::string_view p;
+  ASSERT_SUCCESS(sb.view().get(p));
+  ASSERT_EQUAL(p, "[\"a\",\"\\\"\",\"\\n\"]");
+  std::string s;
+  ASSERT_SUCCESS(simdjson::to_json(std::vector<std::optional<char>>{'\\', std::nullopt}).get(s));
+  ASSERT_EQUAL(s, "[\"\\\\\",null]");
+  ASSERT_SUCCESS(simdjson::to_json('"').get(s));
+  ASSERT_EQUAL(s, "\"\\\"\"");
+  // The output reads back as the same characters.
+  ASSERT_SUCCESS(simdjson::to_json(c).get(s));
+  simdjson::ondemand::parser parser;
+  simdjson::padded_string json(s);
+  simdjson::ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(json).get(doc));
+  std::vector<char> back;
+  ASSERT_SUCCESS(doc.get(back));
+  ASSERT_TRUE(back == c);
+  TEST_SUCCEED();
+}
 #if SIMDJSON_EXCEPTIONS
 bool car_test_simple_complete_exceptions() {
   TEST_START();
@@ -1046,6 +1622,84 @@ bool car_test_simple_complete_exceptions() {
   TEST_SUCCEED();
 }
 #endif // SIMDJSON_EXCEPTIONS
+
+template <class R>
+bool to_json_array_matches_builder(const R &values) {
+  simdjson::builder::string_builder sb;
+  sb.append(values);
+  std::string_view expected;
+  ASSERT_SUCCESS(sb.view().get(expected));
+  std::string fresh;
+  ASSERT_SUCCESS(simdjson::to_json(values).get(fresh));
+  ASSERT_EQUAL(fresh, expected);
+#if !SIMDJSON_STATIC_REFLECTION
+  // A kept result must not hold the worst-case allocation. With static
+  // reflection, to_json writes into a string sized by the worst case.
+  ASSERT_TRUE(fresh.capacity() <= 2 * fresh.size() + 32);
+#endif
+  std::string reused(4096, 'x');
+  ASSERT_SUCCESS(simdjson::to_json(values, reused));
+  ASSERT_EQUAL(reused, expected);
+  return true;
+}
+
+template <class T>
+bool to_json_array_of(size_t n) {
+  std::vector<T> values(n);
+  for (size_t i = 0; i < n; i++) {
+    switch (i % 4) {
+    case 0: values[i] = (std::numeric_limits<T>::max)(); break;
+    case 1: values[i] = std::numeric_limits<T>::lowest(); break;
+    case 2: values[i] = T(i % 10); break;
+    default: values[i] = T(T(i) / T(3)); break;
+    }
+  }
+  return to_json_array_matches_builder(values);
+}
+
+template <class T>
+bool to_json_array_sizes() {
+  // Sizes below and above the stack-buffer path.
+  for (size_t n : {0, 1, 2, 3, 7, 40, 100, 1000, 10000}) {
+    if (!to_json_array_of<T>(n)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool to_json_contiguous_number_arrays() {
+  TEST_START();
+  ASSERT_TRUE(to_json_array_sizes<int16_t>());
+  ASSERT_TRUE(to_json_array_sizes<uint16_t>());
+  ASSERT_TRUE(to_json_array_sizes<int32_t>());
+  ASSERT_TRUE(to_json_array_sizes<uint32_t>());
+  ASSERT_TRUE(to_json_array_sizes<int64_t>());
+  ASSERT_TRUE(to_json_array_sizes<uint64_t>());
+  ASSERT_TRUE(to_json_array_sizes<float>());
+  ASSERT_TRUE(to_json_array_sizes<double>());
+  std::array<int, 3> a{1, -2, 3};
+  ASSERT_TRUE(to_json_array_matches_builder(a));
+  std::vector<double> doubles{-2.2250738585072014e-308, 1.7976931348623157e308,
+                              0.00012345678901234567, -0.0, 0.1};
+  ASSERT_TRUE(to_json_array_matches_builder(doubles));
+  ASSERT_TRUE(to_json_array_matches_builder(std::vector<int64_t>(5000, 7)));
+#if !SIMDJSON_STATIC_REFLECTION
+  // Wider floating types would be narrowed to double; append rejects them.
+  static_assert(sizeof(long double) <= sizeof(uint64_t) ||
+                !simdjson::builder_to_json_detail::contiguous_float_array<std::vector<long double>>);
+  static_assert(simdjson::builder_to_json_detail::contiguous_float_array<std::vector<double>>);
+#endif
+#if SIMDJSON_ENABLE_NAN_INF
+  std::string json;
+  ASSERT_SUCCESS(simdjson::to_json(std::vector<double>{
+      std::numeric_limits<double>::quiet_NaN(),
+      std::numeric_limits<double>::infinity(),
+      -std::numeric_limits<double>::infinity()}).get(json));
+  ASSERT_EQUAL(json, "[NaN,Infinity,-Infinity]");
+#endif
+  TEST_SUCCEED();
+}
 #endif // SIMDJSONS_SUPPORT_RANGES
 
 #if SIMDJSON_EXCEPTIONS
@@ -1131,7 +1785,8 @@ bool car_test_exception() {
 #endif
 bool run() {
   return allchar_test() && bad_utf8_test() && various_integers() &&
-         various_unsigned_integers() && car_test_long() && car_test() &&
+         various_unsigned_integers() && integer_digit_boundaries() &&
+         car_test_long() && car_test() &&
 #if SIMDJSON_EXCEPTIONS
          car_test_exception() && string_convertion_except() &&
          rvalue_conversion_moves_large_result() &&
@@ -1139,9 +1794,19 @@ bool run() {
          return_builder_as_string() &&
 #endif
 #if SIMDJSON_SUPPORTS_RANGES && SIMDJSON_SUPPORTS_CONCEPTS
-         map_test() && ranges_test() && double_double_test() &&
+         map_test() && ranges_test() && integer_array_test() &&
+         integer_array_matches_generic_path() &&
+         integer_array_after_other_content() &&
+         integer_array_short_last_element() &&
+         integer_array_bounded_reservation() &&
+         integer_array_reservation_overflow() && contiguous_integer_arrays() &&
+         contiguous_string_arrays() && contiguous_string_arrays_growth() &&
+         contiguous_cstr_arrays() && contiguous_cstr_arrays_growth() &&
+         contiguous_cstr_arrays_unsized_const() &&
+         contiguous_string_arrays_reservation_overflow() &&
+         double_double_test() &&
          double_double_test_to_string() && car_test_simple() &&
-         car_test_simple_complete() &&
+         car_test_simple_complete() && char_values_test() && to_json_contiguous_number_arrays() &&
 #if SIMDJSON_EXCEPTIONS
          car_test_simple_complete_exceptions() &&
 #endif
@@ -1152,11 +1817,14 @@ bool run() {
          append_key_value_template_padding() &&
          serialize_optional() && issue2827_optional_serialization() &&
 #endif
-         append_char() && append_integer() && append_float() && append_null() &&
+         append_char() && append_integer() && append_float() &&
+         append_double_formatting() && append_null() &&
 #if SIMDJSON_ENABLE_NAN_INF
          append_nan() && append_positive_infinity() &&
          append_negative_infinity() && append_float_nan_inf() &&
          nan_inf_in_array() && nan_inf_in_object() && nan_inf_roundtrip() &&
+#else
+         nan_inf_as_null() &&
 #endif
          clear() && escape_and_append() && escape_and_append_with_quotes() &&
          escape_write_string_escaped_exhaustive() && move_to_string() &&

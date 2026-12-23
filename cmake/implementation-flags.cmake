@@ -1,7 +1,10 @@
 #
 # Implementation selection
 #
-set(SIMDJSON_ALL_IMPLEMENTATIONS fallback westmere haswell icelake arm64 ppc64)
+set(
+    SIMDJSON_ALL_IMPLEMENTATIONS
+    fallback westmere haswell icelake arm64 ppc64 lsx lasx rvv_vls
+)
 
 set(
     SIMDJSON_IMPLEMENTATION ""
@@ -15,7 +18,7 @@ set(
     SIMDJSON_EXCLUDE_IMPLEMENTATION ""
     CACHE STRING "\
 Semicolon-separated list of implementations to exclude \
-(icelake/haswell/westmere/arm64/ppc64/fallback). By default, excludes any \
+(${SIMDJSON_ALL_IMPLEMENTATIONS}). By default, excludes any \
 implementations that are unsupported at compile time or cannot be selected at \
 runtime."
 )
@@ -24,7 +27,7 @@ foreach(var IN ITEMS IMPLEMENTATION EXCLUDE_IMPLEMENTATION)
   set(var "SIMDJSON_${var}")
   foreach(impl IN LISTS "${var}")
     if(NOT impl IN_LIST SIMDJSON_ALL_IMPLEMENTATIONS)
-      message(ERROR "\
+      message(FATAL_ERROR "\
 Implementation ${impl} found in ${var} not supported by simdjson. \
 Possible implementations: ${SIMDJSON_ALL_IMPLEMENTATIONS}")
     endif()
@@ -97,7 +100,7 @@ foreach(impl IN LISTS SIMDJSON_ALL_IMPLEMENTATIONS)
   if(NOT "${SIMDJSON_IMPLEMENTATION_${impl_upper}}")
     message(DEPRECATION "\
 SIMDJSON_IMPLEMENTATION_${impl_upper} is deprecated. \
-Use SIMDJSON_IMPLEMENTATION=-${impl} instead")
+Use SIMDJSON_EXCLUDE_IMPLEMENTATION=${impl} instead")
      simdjson_add_props(
         target_compile_definitions PUBLIC
         "SIMDJSON_IMPLEMENTATION_${impl_upper}=0"

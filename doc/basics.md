@@ -28,6 +28,7 @@ separate document](https://github.com/simdjson/simdjson/blob/master/doc/builder.
   * [The simdjson::from shortcut (experimental, C++20)](#the-simdjsonfrom-shortcut-experimental-c20)
   * [Order-independent reflective deserialization (experimental)](#order-independent-reflective-deserialization-experimental)
 - [Minifying JSON strings without parsing](#minifying-json-strings-without-parsing)
+- [Stripping comments](#stripping-comments)
 - [UTF-8 validation (alone)](#utf-8-validation-alone)
 - [JSON Pointer](#json-pointer)
 - [JSONPath](#jsonpath)
@@ -51,10 +52,13 @@ separate document](https://github.com/simdjson/simdjson/blob/master/doc/builder.
   * [Current location in document](#current-location-in-document)
   * [Checking for trailing content](#checking-for-trailing-content)
 - [Rewinding](#rewinding)
+- [Validating a document](#validating-a-document)
+- [Visiting a document](#visiting-a-document)
 - [Newline-Delimited JSON (ndjson) and JSON lines](#newline-delimited-json-ndjson-and-json-lines)
 - [Parsing numbers inside strings](#parsing-numbers-inside-strings)
 - [Dynamic Number Types](#dynamic-number-types)
 - [Infinity and NaN support](#infinity-and-nan-support)
+- [Trailing commas](#trailing-commas)
 - [Raw strings from keys](#raw-strings-from-keys)
 - [General direct access to the raw JSON string](#general-direct-access-to-the-raw-json-string)
   * [Raw JSON string for objects and arrays](#raw-json-string-for-objects-and-arrays)
@@ -211,6 +215,9 @@ json_str.reserve(100);  // Reserve extra space
 simdjson::padded_input input2(json_str);  // May avoid copying
 ondemand::document doc2 = parser.iterate(input2);
 ```
+
+A `padded_input` may point into the string it was given, so that string must
+outlive it. A temporary `std::string` is rejected at compile time.
 
 The simdjson library also accepts `std::string` instances directly---if the provided
 reference is non-const, it will allocate padding as needed:
@@ -1412,6 +1419,8 @@ before the failure are kept and no extra element is added. A `std::unique_ptr<T>
 `std::shared_ptr<T>` is left unchanged (so it stays null if it was null).
 If you never throw, mark your `tag_invoke` function `noexcept`: the `get<T>()` methods then
 remain `noexcept` for your type.
+The `extract_into` methods are always `noexcept`: an exception thrown from a `tag_invoke`
+function that they call ends the program with `std::terminate`.
 
 Exceptions also propagate out of structs deserialized through static reflection (C++26):
 if a member's type has a throwing `tag_invoke`, `get<T>()` for the enclosing struct is
@@ -1664,6 +1673,30 @@ void f() {
 }
 ```
 
+The field names given to `extract_into` are the JSON keys of the members, after
+applying `rename`, `rename_all` and `alias` (see
+[Customizing (de)serialization with annotations](#customizing-deserialization-with-annotations)).
+A requested name must match exactly one member that can be deserialized: a
+name that matches no member, or only a member marked `skip`,
+`skip_deserializing` or `const`, is a compile-time error. A member with
+aliases can be requested by any of its keys, and is then looked up under all of
+them. A requested member is read as `get()` would read it: its
+`with<Adapter>` deserializer is used, and when its JSON key is missing, a `default_value` or `default_from`
+annotation applies. Without such an annotation, a missing key fails with
+`NO_SUCH_FIELD`, unless the member is optional. A member annotated with
+`flatten` has no JSON key of its own: requesting it by its name reads all of
+its members from the object, and each of its members can also be requested by
+its JSON key.
+
+`extract_into` is `noexcept`. The `deserialize` function of a `with<Adapter>`
+annotation and a `default_from` factory used by `extract_into` must be
+`noexcept`, or compilation fails. This includes the annotations of the
+structures nested in a requested member. A custom `tag_invoke` deserializer (see
+[Use `tag_invoke` for custom types](#2-use-tag_invoke-for-custom-types-c20)) is not
+checked: if one that `extract_into` calls throws, the program ends with
+`std::terminate`. Report errors from such a function with an error code, and
+mark it `noexcept`.
+
 
 
 #### Special cases
@@ -1844,6 +1877,9 @@ struct Counter {
 };
 ```
 
+The predicate must not throw: serialization may call it where an exception
+cannot propagate, and an exception from it can terminate the program.
+
 ##### Default values
 
 By default, every member (except `std::optional` members) must be present in the JSON
@@ -1933,7 +1969,7 @@ struct yes_no {
   static void serialize(simdjson::builder::string_builder &b, const bool &v) {
     b.append_raw(v ? "\"yes\"" : "\"no\"");
   }
-  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) {
+  static simdjson::error_code deserialize(simdjson::ondemand::value &v, bool &out) noexcept {
     std::string_view s;
     SIMDJSON_TRY(v.get_string().get(s));
     if (s == "yes") { out = true; return simdjson::SUCCESS; }
@@ -1978,12 +2014,19 @@ simdjson::error_code err = simdjson::from(json_car).get(car);
 ```
 
 You can also use the `simdjson::from` syntax to iterate over an array.
+The array refers to the document held by the value that `simdjson::from` returns,
+so keep that value in a variable while you iterate:
 
 ```cpp
-for(auto val : simdjson::from(json).array()) {
+auto parsed = simdjson::from(json);
+for(auto val : parsed.array()) {
   Car c = val.get<Car>(); // ...
 }
 ```
+
+The same holds for an `ondemand::array`, `ondemand::object` or `ondemand::value`
+obtained with `get()`, `result()`, `optional()` or a conversion: reading one from
+the temporary `simdjson::from(json)` does not compile.
 
 Standard STL types are supported:
 
@@ -2058,6 +2101,26 @@ In some cases, you may have valid JSON strings that you do not wish to parse but
 ```
 
 Though it does not validate the JSON input, it will detect when the document ends with an unterminated string. E.g., it would refuse to minify the string `"this string is not terminated` because of the missing final quote.
+
+Stripping comments
+----------------------
+
+JSON does not allow comments or trailing commas, but configuration files often have them (JSONC). The function `simdjson::strip_comments(char * buffer, size_t length)` overwrites the comments and the trailing commas with spaces, in place, so that the result can be parsed as JSON. A line comment runs from `//` to the end of the line, and a block comment from `/*` to `*/`. Comments inside strings are left alone. A trailing comma is a comma that follows a value and comes before `]` or `}`, with only white space and comments in between, as in `[1, 2,]`. Other commas are kept, so `[,]` and `[1,,]` are still rejected by the parser. The length does not change and the line feeds and carriage returns are kept, so that offsets and line numbers stay the same. Like `simdjson::minify`, it does not validate the input. It returns `UNCLOSED_COMMENT` if the text ends inside a block comment and `UNCLOSED_STRING` if it ends inside a string.
+
+```cpp
+  simdjson::padded_string json = R"({
+    // The port.
+    "port": 8080, /* default */
+    "url": "https://example.com/",
+  })"_padded;
+  auto error = simdjson::strip_comments(json.data(), json.size());
+  if (error) { std::cerr << simdjson::error_message(error); }
+  simdjson::dom::parser parser;
+  simdjson::dom::element doc;
+  error = parser.parse(json).get(doc);
+```
+
+The function `simdjson::strip_comments(const char * source, char * destination, size_t length)` writes the result to another buffer of `length` bytes instead, which saves copying the text first. The two buffers must not overlap, unless they are the same buffer.
 
 
 UTF-8 validation (alone)
@@ -3323,6 +3386,161 @@ even if you can iterate through the array or object more than once.
 If you unescape a string within an array more than once, you have unsafe code.
 You must not call `reset()` on an object or an array as you are iterating through it.
 
+Validating a document
+---------------------
+
+The On-Demand front-end only validates what you access. If you need to know that the whole
+document is valid JSON before you use it, call the `validate()` method on the document instance.
+It checks the structure (brackets, commas, colons and keys), every string (escapes included), every
+number, `true`, `false` and `null`, and that nothing follows the root value. It returns
+`simdjson::SUCCESS` or the first error it finds, such as `TAPE_ERROR`, `STRING_ERROR`,
+`NUMBER_ERROR`, `TRAILING_CONTENT` or `DEPTH_ERROR`.
+
+The document is rewound before and after the validation (see [rewinding](#rewinding)), so you may
+iterate through it afterward as if it had just been created.
+
+```cpp
+  ondemand::parser parser;
+  auto json = R"({"name":"simdjson","stars":[1,2,3]})"_padded;
+  ondemand::document doc;
+  auto error = parser.iterate(json).get(doc);
+  if (!error) { error = doc.validate(); }
+  if (error) {
+    std::cerr << "invalid JSON: " << error << std::endl;
+    return;
+  }
+  std::string_view name;
+  if (doc["name"].get_string().get(name) == simdjson::SUCCESS) {
+    std::cout << name << std::endl;
+  }
+```
+
+Strings are checked as `get_string()` checks them and numbers as `get_double()` does. Thus an
+integer that does not fit in 64 bits is valid, as `get_double()` accepts it, whereas the DOM parser
+rejects it with `BIGINT_ERROR`. Otherwise, `validate()` accepts exactly the documents that the DOM
+parser accepts, with the same maximal depth.
+
+The `validate()` method is faster than iterating through every value with the On-Demand API,
+because it walks the JSON tokens in a single loop without creating values, arrays or objects. In
+our benchmark (`benchmark/bench_ondemand_walk`), it is about 1.3 to 1.7 times faster than a
+recursive function that visits every value, and also faster than parsing with the DOM front-end.
+
+You may also validate the documents of a stream (`iterate_many`): trailing content is then
+expected, as it holds the next documents, and is not reported.
+
+```cpp
+  ondemand::parser parser;
+  auto json = R"({"a":1} [2,3] "four")"_padded;
+  ondemand::document_stream stream;
+  if (parser.iterate_many(json).get(stream)) { return; }
+  for (auto result : stream) {
+    ondemand::document_reference doc_ref;
+    if (std::move(result).get(doc_ref)) { break; }
+    ondemand::document &doc = doc_ref;
+    if (doc.validate()) {
+      std::cerr << "invalid document in the stream" << std::endl;
+    }
+  }
+```
+
+
+Visiting a document
+-------------------
+
+If you build your own representation of whole documents (a tree, columns, rows of a database),
+you may let simdjson walk the document for you: call the `visit()` method on the document
+instance with a visitor of your own. The visitor receives every value, in document order:
+
+```cpp
+struct counting_visitor {
+  size_t strings{0};
+  size_t numbers{0};
+  simdjson::error_code on_object_start() { return simdjson::SUCCESS; }
+  simdjson::error_code on_object_end(uint32_t member_count) { return simdjson::SUCCESS; }
+  simdjson::error_code on_array_start() { return simdjson::SUCCESS; }
+  simdjson::error_code on_array_end(uint32_t element_count) { return simdjson::SUCCESS; }
+  simdjson::error_code on_key(std::string_view key) { return simdjson::SUCCESS; }
+  simdjson::error_code on_string(std::string_view value) { strings++; return simdjson::SUCCESS; }
+  simdjson::error_code on_int64(int64_t value, const char *raw) { numbers++; return simdjson::SUCCESS; }
+  simdjson::error_code on_uint64(uint64_t value, const char *raw) { numbers++; return simdjson::SUCCESS; }
+  simdjson::error_code on_double(double value, const char *raw) { numbers++; return simdjson::SUCCESS; }
+  simdjson::error_code on_bool(bool value) { return simdjson::SUCCESS; }
+  simdjson::error_code on_null() { return simdjson::SUCCESS; }
+};
+
+  ondemand::parser parser;
+  auto json = R"({"name":"simdjson","stars":[1,2,3]})"_padded;
+  ondemand::document doc;
+  counting_visitor visitor;
+  auto error = parser.iterate(json).get(doc);
+  if (!error) { error = doc.visit(visitor); }
+  if (error) {
+    std::cerr << "invalid JSON: " << error << std::endl;
+    return;
+  }
+  std::cout << visitor.strings << " strings and " << visitor.numbers << " numbers" << std::endl;
+```
+
+The visitor is a template parameter, so that its methods may be inlined. A method that returns
+anything but `simdjson::SUCCESS` stops the walk, and `visit()` returns that error code. A method
+may also throw: the exception goes through `visit()`, and you must then rewind the document
+before you use it again.
+
+- `on_key()` comes before the value of each member of an object. The end of an object or of an
+  array comes with the number of its members or elements.
+- A key or a string without escapes is a view into the document itself: it is valid as long as
+  the bytes of the document are.
+- A key or a string with escapes is unescaped into the parser: it is valid until you iterate
+  through the document or visit it again, or the parser parses another document.
+- Integers that fit in an `int64_t` go to `on_int64()`, larger positive integers to `on_uint64()`
+  and other numbers to `on_double()`. The `raw` pointer gives the number as it is in the document:
+  you may use it to tell `-0` from `0`. As with the DOM parser, an integer that does not fit in 64
+  bits is a `BIGINT_ERROR`.
+
+The whole document is checked: `visit()` succeeds exactly when the DOM parser does, with the same
+maximal depth. When the document is not valid, the visitor may have seen part of it before the
+error. The document is rewound before and after the walk: you may iterate through it afterward.
+You may also visit the documents of a stream (`iterate_many`).
+
+The walk creates no values, arrays or objects. On documents of a few hundred bytes or more,
+building your own tree with `visit()` costs about as much as parsing the document with the DOM
+front-end, which builds its own tree.
+
+If you do not need the document afterward, you may call `visit()` on the parser instead, with
+the JSON text. It does what `iterate()` followed by `visit()` does, with the same values and, when the visitor
+returns `SUCCESS`, the same error code:
+
+```cpp
+  ondemand::parser parser;
+  counting_visitor visitor;
+  auto error = parser.visit(R"({"name":"simdjson","stars":3})"_padded, visitor);
+```
+
+It is faster on small documents, as many rows of a database are. A document of at most
+`ondemand::parser::MAX_ONE_PASS_VISIT` (32) bytes whose root is an object or an array is read in
+a single pass, without the index of structural characters that `iterate()` builds. Some checks,
+such as the UTF-8 validation, then come at the end of the walk. On an invalid document, the
+visitor may have seen part or all of it before `visit()` returns the error, and an error returned by the
+visitor may come before an error in the document. The input must be padded, as with `iterate()`.
+
+You may also visit a single value after navigating to it with `visit()` on the value:
+
+```cpp
+  auto json = R"({"payload":{"stars":[1,2,3]},"id":7})"_padded;
+  ondemand::document doc;
+  counting_visitor visitor;
+  uint64_t id;
+  auto error = parser.iterate(json).get(doc);
+  if (!error) { error = doc["payload"].visit(visitor); }
+  if (!error) { error = doc["id"].get(id); }
+```
+
+The visitor gets the value and everything in it, with the same methods as above. A string with
+escapes is valid until you read the document further or visit again. Only that value is checked,
+and the maximal depth counts from the root of the document. The value must not have been read
+(otherwise `visit()` returns `OUT_OF_ORDER_ITERATION`). The walk does not move the iterator: to go
+on, read the value or the next field or element as usual.
+
 
 Newline-Delimited JSON (ndjson) and JSON lines
 ----------------------------------------------
@@ -3704,6 +3922,34 @@ Parsed floating-point number: inf
 Parsed floating-point number: -inf
 Parsed floating-point number: nan
 ```
+
+With `SIMDJSON_ENABLE_NAN_INF`, the On-Demand `type()` method reports these literals as `json_type::number`.
+A token that only starts like one, such as `nancy` or `Infinit`, keeps its usual type (`null` or `unknown`).
+
+Trailing commas
+------------------------------
+
+The JSON specification does not allow a comma before the closing bracket of an array or an object, as in `[1,2,]` or `{"a":1,}`.
+Some producers write them anyway. The On-Demand API accepts them if you set `SIMDJSON_ALLOW_TRAILING_COMMAS` to 1 before
+including `"simdjson.h"`, or build simdjson with `cmake -B build -D SIMDJSON_ALLOW_TRAILING_COMMAS=ON`.
+It applies to `iterate()` and `iterate_many()`; the DOM API remains strict.
+
+```cpp
+#define SIMDJSON_ALLOW_TRAILING_COMMAS 1
+#include "simdjson.h"
+using namespace simdjson;
+
+ondemand::parser parser;
+auto json = R"({"values":[1,2,3,],})"_padded;
+ondemand::document doc = parser.iterate(json);
+for (int64_t x : doc["values"]) {
+  std::cout << x << std::endl; // 1, 2, 3
+}
+```
+
+Only a comma that follows a value is accepted: `[,]`, `{,}` and `[1,,]` remain errors.
+The comma is removed when the document is indexed, so the cost is a pass over the structural
+indexes per document, and nothing when the macro is not set.
 
 
 Raw strings from keys

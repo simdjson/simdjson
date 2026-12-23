@@ -122,6 +122,38 @@ simdjson_inline document_stream::document_stream() noexcept
 {
 }
 
+simdjson_inline document_stream::document_stream(document_stream &&other) noexcept
+  : document_stream() {
+  *this = std::move(other);
+}
+
+simdjson_inline document_stream &document_stream::operator=(document_stream &&other) noexcept {
+  if (this == &other) { return *this; }
+#ifdef SIMDJSON_THREADS_ENABLED
+  // The stage 1 thread reads the fields of its stream and writes its
+  // stage1_thread_parser and stage1_thread_error: stop ours and let the
+  // pending batch of the other stream complete before touching either.
+  worker.reset();
+  if (other.worker) { other.worker->finish(); }
+#endif
+  parser = other.parser;
+  buf = other.buf;
+  len = other.len;
+  batch_size = other.batch_size;
+  format = other.format;
+  error = other.error;
+  batch_start = other.batch_start;
+  doc_index = other.doc_index;
+  stage2_next_fn = other.stage2_next_fn;
+#ifdef SIMDJSON_THREADS_ENABLED
+  use_thread = other.use_thread;
+  stage1_thread_error = other.stage1_thread_error;
+  worker = std::move(other.worker);
+  stage1_thread_parser = std::move(other.stage1_thread_parser);
+#endif
+  return *this;
+}
+
 simdjson_inline document_stream::~document_stream() noexcept {
 #ifdef SIMDJSON_THREADS_ENABLED
   worker.reset();
@@ -209,6 +241,7 @@ inline void document_stream::start() noexcept {
     // load_from_stage1_thread() swaps *parser with stage1_thread_parser, which
     // then parses every other batch: give it the same settings.
     stage1_thread_parser.set_max_capacity(parser->max_capacity());
+    stage1_thread_parser.set_allocator(parser->get_allocator());
     stage1_thread_parser.number_as_string(parser->number_as_string());
     error = stage1_thread_parser.allocate(batch_size, parser->max_depth());
     if (error) { return; }

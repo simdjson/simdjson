@@ -169,7 +169,7 @@ template <typename Tuple, std::size_t... Is>
 simdjson_really_inline error_code dispatch_value(
     std::size_t idx, Tuple& handlers, value v, std::index_sequence<Is...>) {
   error_code err = SUCCESS;
-  auto try_one = [&](auto Ic) {
+  auto try_one = [&](auto Ic) simdjson_lambda_really_inline {
     constexpr std::size_t I = decltype(Ic)::value;
     if (idx == I) {
       auto&& h = std::get<I>(handlers);
@@ -204,9 +204,11 @@ simdjson_flatten simdjson_inline for_each_result object::for_each(Handlers&&... 
   auto handlers = std::forward_as_tuple(std::forward<Handlers>(on_match)...);
   // Reuse the single (index, value) implementation via a tiny adapter.
   // The adapter is called once per *matched* key (very few); the hot path
-  // (iteration + match_raw + seen bitset) stays exactly the same.
+  // (iteration + match_raw + seen bitset) stays exactly the same. The adapter is
+  // forced inline so that Clang drops its body at once and still inlines the
+  // handlers it calls.
   return this->template for_each<Selector>(
-      [&](std::size_t i, value v) -> error_code {
+      [&](std::size_t i, value v) simdjson_lambda_really_inline -> error_code {
         return key_selector_for_each_detail::dispatch_value(
             i, handlers, v, std::make_index_sequence<Selector::size()>{});
       });
@@ -478,43 +480,10 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
 simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
-  // Helper to check if a field name matches any of the requested fields
-  auto should_extract = [](std::string_view field_name) constexpr -> bool {
-    return ((FieldNames.view() == field_name) || ...);
-  };
+  static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
+                "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
-  // Iterate through all members of T using reflection
-  template for (constexpr auto mem : std::define_static_array(
-      std::meta::nonstatic_data_members_of(^^T, std::meta::access_context::unchecked()))) {
-
-    if constexpr (!std::meta::is_const(mem) && std::meta::is_public(mem)) {
-      constexpr std::string_view key = std::define_static_string(std::meta::identifier_of(mem));
-
-      // Only extract this field if it's in our list of requested fields
-      if constexpr (should_extract(key)) {
-        // Try to find and extract the field
-        if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
-          // For optional fields, it's ok if they're missing
-          auto field_result = find_field_unordered(key);
-          if (!field_result.error()) {
-            auto error = field_result.get(out.[:mem:]);
-            if (error && error != NO_SUCH_FIELD) {
-              return error;
-            }
-          } else if (field_result.error() != NO_SUCH_FIELD) {
-            return field_result.error();
-          } else {
-            out.[:mem:].reset();
-          }
-        } else {
-          // For required fields (in the requested list), fail if missing
-          SIMDJSON_TRY((*this)[key].get(out.[:mem:]));
-        }
-      }
-    }
-  };
-
-  return SUCCESS;
+  return key_selector_reflection_detail::extract_members<false, FieldNames...>(*this, out);
 }
 
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
