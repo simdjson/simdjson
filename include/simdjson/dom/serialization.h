@@ -150,9 +150,9 @@ protected:
     }
 
     static const size_t StaticCapacity = 64;
+    size_t size = 0;
     char array[StaticCapacity];
     char *buffer = array;
-    size_t size = 0;
     size_t capacity = StaticCapacity;
   } buffer{};
 };
