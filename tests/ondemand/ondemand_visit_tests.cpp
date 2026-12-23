@@ -1174,6 +1174,10 @@ namespace visit_tests {
       {"a\\u0041", "aA"},
       {"\\ud83d\\ude00", "\xf0\x9f\x98\x80"},
       {"\\n\\u0041", "\nA"},
+      {"a\\n\\n\\n\\n", "a\n\n\n\n"},
+      {"abc\\n", "abc\n"},
+      {"abcd\\u0041", "abcdA"},
+      {"abcde\\n", "abcde\n"},
     };
     for (const auto &pattern : patterns) {
       for (size_t count = 0; count <= 40; count++) {

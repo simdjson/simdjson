@@ -140,6 +140,41 @@ simdjson_inline bool handle_unicode_codepoint_wobbly(const uint8_t **src_ptr,
 }
 
 
+// Kernels that scan 16 bytes at a time call this function after an escape: a scan
+// costs more than it saves when the next escape is a few bytes away. It decodes
+// the escapes at src and the short raw spans between them, and gives up after
+// NEARBY_ESCAPE_WINDOW raw bytes without an escape.
+// Returns false when an escape is invalid. Otherwise, src is at the closing quote
+// or at a position where the scanner can resume.
+// When BOUNDED, Unicode escapes are decoded only if 12 bytes can be read before buf_end.
+constexpr int NEARBY_ESCAPE_WINDOW = 4;
+template <bool WOBBLY, bool BOUNDED>
+simdjson_warn_unused simdjson_inline bool decode_nearby_escapes(const uint8_t *&src, uint8_t *&dst,
+                                                                bool allow_replacement, const uint8_t *buf_end) {
+  while (true) {
+    while (src[0] == '\\') {
+      if (src[1] == 'u') {
+        if (BOUNDED && buf_end - src < 12) { return true; }
+        if (!(WOBBLY ? handle_unicode_codepoint_wobbly(&src, &dst)
+                     : handle_unicode_codepoint(&src, &dst, allow_replacement))) {
+          return false;
+        }
+      } else {
+        const uint8_t escape_result = escape_map[src[1]];
+        if (escape_result == 0u) { return false; }
+        *dst++ = escape_result;
+        src += 2;
+      }
+    }
+    int i = 0;
+    while (src[0] != '\\') {
+      if (src[0] == '"' || i == NEARBY_ESCAPE_WINDOW) { return true; }
+      *dst++ = *src++;
+      i++;
+    }
+  }
+}
+
 /**
  * Unescape a valid UTF-8 string from src to dst, stopping at a final unescaped quote. There
  * must be an unescaped quote terminating the string. It returns the final output
@@ -187,40 +222,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // A 16-byte scan costs more than it wins when the next escape is a few
-        // bytes away, as in a string of one-character lines (a\n repeated):
-        // each scan then moves only three input bytes. Finish that block here.
-        // Wider kernels only drain escapes that follow immediately, so a long
-        // raw span stays on the block scanner.
-        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
-          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
-          while (src < block_end) {
-            const uint8_t c = *src;
-            if (c == '"') {
-              return dst;
-            }
-            if (c == '\\') {
-              if (src[1] == 'u') {
-                do {
-                  if (!handle_unicode_codepoint(&src, &dst, allow_replacement)) {
-                    return nullptr;
-                  }
-                } while (src[0] == '\\' && src[1] == 'u');
-                continue;
-              }
-              escape_result = escape_map[src[1]];
-              if (escape_result == 0u) {
-                return nullptr; /* bogus escape value is an error */
-              }
-              *dst++ = escape_result;
-              src += 2;
-              continue;
-            }
-            *dst++ = *src++;
-          }
-        }
-        // Decode adjacent simple escapes without going back to the scanner. A run
-        // may cross the end of a 16-byte block.
+        // Decode adjacent simple escapes without going back to the scanner.
         while (src[0] == '\\' && src[1] != 'u') {
           escape_result = escape_map[src[1]];
           if (escape_result == 0u) {
@@ -229,6 +231,9 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
           *dst++ = escape_result;
           src += 2;
         }
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<false, false>(src, dst, allow_replacement, nullptr)) { return nullptr; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
@@ -289,44 +294,9 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Same as parse_string: finish a 16-byte block in place. See there.
-        // A run of Unicode escapes may leave the block, and each one may read
-        // 12 bytes, so the run stops near buf_end.
-        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
-          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
-          while (src < block_end) {
-            const uint8_t c = *src;
-            if (c == '"') {
-              return dst;
-            }
-            if (c == '\\') {
-              if (src[1] == 'u') {
-                do {
-                  if (!handle_unicode_codepoint(&src, &dst, allow_replacement)) {
-                    return nullptr;
-                  }
-                } while (src + 12 <= buf_end && src[0] == '\\' && src[1] == 'u');
-                continue;
-              }
-              escape_result = escape_map[src[1]];
-              if (escape_result == 0u) {
-                return nullptr;
-              }
-              *dst++ = escape_result;
-              src += 2;
-              continue;
-            }
-            *dst++ = *src++;
-          }
-        }
-        while (src[0] == '\\' && src[1] != 'u') {
-          escape_result = escape_map[src[1]];
-          if (escape_result == 0u) {
-            return nullptr;
-          }
-          *dst++ = escape_result;
-          src += 2;
-        }
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<false, true>(src, dst, allow_replacement, buf_end)) { return nullptr; }
       }
     } else {
       src += backslash_and_quote::BYTES_PROCESSED;
@@ -369,12 +339,9 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
            within the unicode codepoint handling code. */
         src += bs_dist;
         dst += bs_dist;
-        // Same as parse_string: decode adjacent Unicode escapes here.
-        do {
-          if (!handle_unicode_codepoint_wobbly(&src, &dst)) {
-            return nullptr;
-          }
-        } while (src[0] == '\\' && src[1] == 'u');
+        if (!handle_unicode_codepoint_wobbly(&src, &dst)) {
+          return nullptr;
+        }
       } else {
         /* simple 1:1 conversion. Will eat bs_dist+2 characters in input and
          * write bs_dist+1 characters to output
@@ -387,36 +354,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
-        // Same as parse_string: finish a 16-byte block in place. See there.
-        SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
-          const uint8_t *const block_end = src - (bs_dist + 2) + backslash_and_quote::BYTES_PROCESSED;
-          while (src < block_end) {
-            const uint8_t c = *src;
-            if (c == '"') {
-              return dst;
-            }
-            if (c == '\\') {
-              if (src[1] == 'u') {
-                do {
-                  if (!handle_unicode_codepoint_wobbly(&src, &dst)) {
-                    return nullptr;
-                  }
-                } while (src[0] == '\\' && src[1] == 'u');
-                continue;
-              }
-              escape_result = escape_map[src[1]];
-              if (escape_result == 0u) {
-                return nullptr; /* bogus escape value is an error */
-              }
-              *dst++ = escape_result;
-              src += 2;
-              continue;
-            }
-            *dst++ = *src++;
-          }
-        }
-        // Decode adjacent simple escapes without going back to the scanner. A run
-        // may cross the end of a 16-byte block.
+        // Decode adjacent simple escapes without going back to the scanner.
         while (src[0] == '\\' && src[1] != 'u') {
           escape_result = escape_map[src[1]];
           if (escape_result == 0u) {
@@ -425,6 +363,9 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
           *dst++ = escape_result;
           src += 2;
         }
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<true, false>(src, dst, false, nullptr)) { return nullptr; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we

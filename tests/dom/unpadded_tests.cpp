@@ -256,15 +256,16 @@ bool escapes_at_end() {
 bool escape_runs_to_end() {
   TEST_START();
   const std::vector<std::string> firsts = {"", R"(\n)", R"(\u0041)"};
-  const std::vector<std::string> units = {R"(\u0041)", R"(\ud83d\ude00)", R"(\n)"};
+  const std::vector<std::string> units = {R"(\u0041)", R"(\ud83d\ude00)", R"(\n)", R"(a\u0041)", R"(a\n\n)"};
   const std::vector<std::string> tails = {"", R"(\u)", R"(\u1)", R"(\u004)", R"(\ud83d)", R"(\ud83d\u)", R"(\n)", R"(\x)"};
   for (const auto &first : firsts) {
     for (const auto &unit : units) {
       for (const auto &tail : tails) {
         for (size_t pad = 0; pad < 32; pad++) {
-          std::string root = "\"" + std::string(pad, 'x') + first;
+          std::string root;
+          root.append("\"").append(pad, 'x').append(first);
           for (size_t i = 0; i < 40; i++) { root += unit; }
-          root += tail + "\"";
+          root.append(tail).append("\"");
           if (!check_matches(root)) { return false; }
         }
       }
