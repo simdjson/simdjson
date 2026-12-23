@@ -984,6 +984,28 @@ bool extract_into_exception_test() {
     caught = true;
   }
   ASSERT_TRUE(caught);
+  caught = false;
+  try {
+    ondemand::document doc = parser.iterate(json);
+    ondemand::object object = doc.get_object();
+    WithThrowingCustom t;
+    simdjson::error_code error = object.extract_into<"custom">(t);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
+  caught = false;
+  try {
+    ondemand::document doc = parser.iterate(json);
+    simdjson::simdjson_result<ondemand::object> object = doc.get_object();
+    WithThrowingCustom t;
+    simdjson::error_code error = object.extract_into<"custom">(t);
+    (void)error;
+  } catch (const std::runtime_error &) {
+    caught = true;
+  }
+  ASSERT_TRUE(caught);
 #endif
   TEST_SUCCEED();
 }

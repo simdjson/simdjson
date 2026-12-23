@@ -668,7 +668,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }

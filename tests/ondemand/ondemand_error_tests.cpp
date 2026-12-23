@@ -1005,6 +1005,16 @@ namespace error_tests {
     caught = false;
     try { out << ondemand::number_type::signed_integer; } catch (const std::ios_base::failure &) { caught = true; }
     ASSERT_TRUE(caught);
+    ondemand::parser parser;
+    auto json = R"("abc")"_padded;
+    ondemand::document doc;
+    ASSERT_SUCCESS(parser.iterate(json).get(doc));
+    ondemand::raw_json_string raw;
+    ASSERT_SUCCESS(doc.get_raw_json_string().get(raw));
+    out.clear();
+    caught = false;
+    try { out << raw; } catch (const std::ios_base::failure &) { caught = true; }
+    ASSERT_TRUE(caught);
     TEST_SUCCEED();
   }
 #endif
