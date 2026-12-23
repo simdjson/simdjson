@@ -73,6 +73,7 @@ enum instruction_set {
   RVV_VLS = 0x100000,
   SVE = 0x200000,
   SVE2 = 0x400000,
+  AVX512VBMI = 0x800000,
 };
 
 } // namespace internal

@@ -154,6 +154,7 @@ constexpr uint32_t cpuid_avx512er_bit = 1 << 27;    ///< @private bit 27 of EBX 
 constexpr uint32_t cpuid_avx512cd_bit = 1 << 28;    ///< @private bit 28 of EBX for EAX=0x7
 constexpr uint32_t cpuid_avx512bw_bit = 1 << 30;    ///< @private bit 30 of EBX for EAX=0x7
 constexpr uint32_t cpuid_avx512vl_bit = 1U << 31;    ///< @private bit 31 of EBX for EAX=0x7
+constexpr uint32_t cpuid_avx512vbmi_bit = 1 << 1;   ///< @private bit 1 of ECX for EAX=0x7
 constexpr uint32_t cpuid_avx512vbmi2_bit = 1 << 6;  ///< @private bit 6 of ECX for EAX=0x7
 constexpr uint64_t cpuid_avx256_saved = uint64_t(1) << 2; ///< @private bit 2 = AVX
 constexpr uint64_t cpuid_avx512_saved = uint64_t(7) << 5; ///< @private bits 5,6,7 = opmask, ZMM_hi256, hi16_ZMM
@@ -279,6 +280,10 @@ static inline uint32_t detect_supported_architectures() {
 
   if (ebx & cpuid_avx512vl_bit) {
     host_isa |= instruction_set::AVX512VL;
+  }
+
+  if (ecx & cpuid_avx512vbmi_bit) {
+    host_isa |= instruction_set::AVX512VBMI;
   }
 
   if (ecx & cpuid_avx512vbmi2_bit) {
