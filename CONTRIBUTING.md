@@ -1,7 +1,24 @@
 Contributing
 ============
 
-The simdjson library is an open project written in C++. Contributions are invited. Contributors
+Pull requests are by invitation
+-------------------------------
+
+Thank you for your interest in this project. We only accept pull requests from
+invited collaborators: we receive more of them than we can review with care. For the
+reasons, see:
+
+> Daniel Lemire, "The pull request explosion," in *Daniel Lemire's blog*,
+> December 24, 2026, https://lemire.me/blog/2026/12/24/the-pull-request-explosion/.
+
+The project remains open source: you are free to fork it and modify it under its license.
+
+The rest of this document is for invited collaborators.
+
+What we look for
+----------------
+
+The simdjson library is an open project written in C++. Contributors
 agree to the project's license.
 
 We have an extensive list of issues, and contributions toward any of these issues is invited.
@@ -61,7 +78,7 @@ Contributors are encouraged to :
 Pull Requests
 --------------
 
-Pull requests are always invited. However, we ask that you follow these guidelines:
+Pull requests are limited to invited collaborators. We ask that you follow these guidelines:
 
 - It is wise to discuss your ideas first as part of an issue before you start coding. If you omit this step and code first, be prepared to have your code receive scrutiny and be dropped.
 - Users should provide a rationale for their changes. Does it improve performance? Does it add a feature? Does it improve maintainability? Does it fix a bug? This must be explicitly stated as part of the pull request. Do not propose changes based on taste or intuition. We do not delegate programming to tools: that some tool suggested a code change is not reason enough to change the code.
