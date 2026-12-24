@@ -666,13 +666,18 @@ simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
   while (parse_digit(*p, i)) { p++; }
 }
 
+// Returns false if there is no digit.
 SIMDJSON_NO_SANITIZE_UNDEFINED
-simdjson_inline void parse_float_integer_digits(const uint8_t *&p, uint64_t &i,
+simdjson_inline bool parse_float_integer_digits(const uint8_t *&p, uint64_t &i,
                                                 bool &leading_zero) {
-  if (!parse_digit(*p, i)) { leading_zero = true; return; }
+  if (!parse_digit(*p, i)) {
+    leading_zero = true;
+    return false;
+  }
   p++;
   leading_zero = (i == 0);
   while (parse_digit(*p, i)) { p++; }
+  return true;
 }
 
 // Consumes a run of digits and returns its value.
@@ -800,7 +805,8 @@ simdjson_inline bool check_if_integer(const uint8_t *const src, size_t max_lengt
   return true;
 }
 
-simdjson_inline size_t significant_digits(const uint8_t * start_digits, size_t digit_count) {
+// Out of line, because only very long numbers need it.
+simdjson_never_inline size_t significant_digits(const uint8_t * start_digits, size_t digit_count) {
   // It is possible that the integer had an overflow.
   // We have to handle the case where we have 0.0000somenumber.
   const uint8_t *start = start_digits;
@@ -931,11 +937,8 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   // PERF NOTE: we don't use is_made_of_eight_digits_fast because large integers like 123456789 are rare
   const uint8_t *const start_digits = p;
   uint64_t i = 0;
-  while (parse_digit(*p, i)) { p++; }
-
-  // Optimization note: size_t is expected to be unsigned.
-  size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0) {
+  bool leading_zero;
+  if (simdjson_unlikely(!parse_float_integer_digits(p, i, leading_zero))) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -951,33 +954,34 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     return INVALID_NUMBER(src);
   }
   // Leading zero must be solo before '.', 'e'/'E', or end of number.
-  if ('0' == *start_digits && digit_count > 1) {
+  if (simdjson_unlikely(leading_zero && p != start_digits + 1)) {
     return INVALID_NUMBER(src);
   }
 
   //
   // Handle floats if there is a . or e (or both)
   //
-  int64_t exponent = 0;
-  bool is_float = false;
-  if ('.' == *p) {
-    is_float = true;
-    ++p;
-    SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = size_t(p - start_digits); // used later to guard against overflows
-  }
-  if (('e' == *p) || ('E' == *p)) {
-    is_float = true;
-    ++p;
-    SIMDJSON_TRY( parse_exponent(src, p, exponent) );
-  }
-  if (is_float) {
-    const bool dirty_end = jsoncharutils::is_not_structural_or_whitespace(*p);
-    SIMDJSON_TRY( write_float(src, negative, i, start_digits, digit_count, exponent, writer) );
-    if (dirty_end) { return INVALID_NUMBER(src); }
-    return SUCCESS;
+  uint8_t c = *p;
+  if (c == '.' || c == 'e' || c == 'E') {
+    int64_t exponent = 0;
+    if (c == '.') {
+      ++p;
+      SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
+      c = *p;
+    }
+    // The digits and the decimal point, without the exponent: used later to guard against overflows.
+    const size_t digit_count = size_t(p - start_digits);
+    if (c == 'e' || c == 'E') {
+      ++p;
+      SIMDJSON_TRY( parse_exponent(src, p, exponent) );
+    }
+    if (jsoncharutils::is_not_structural_or_whitespace(*p)) {
+      return INVALID_NUMBER(src);
+    }
+    return write_float(src, negative, i, start_digits, digit_count, exponent, writer);
   }
 
+  const size_t digit_count = size_t(p - start_digits);
   // The longest negative 64-bit number is 19 digits.
   // The longest positive 64-bit number is 20 digits.
   // We do it this way so we don't trigger this branch unless we must.

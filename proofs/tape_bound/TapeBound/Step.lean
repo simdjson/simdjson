@@ -30,9 +30,6 @@ theorem span_from_end (xs : List UInt8) (stop : Nat) :
     span xs xs.length stop = [] := by
   simp [span, List.drop_length]
 
-theorem numberWrites_nil : numberWrites [] = false := by
-  simp [numberWrites]
-
 theorem parsePrimitive_same_fields (w : Walker) (b : UInt8) (root : Bool) :
     (parsePrimitive w b root).1.input = w.input ∧
     (parsePrimitive w b root).1.indexes = w.indexes ∧
@@ -102,8 +99,6 @@ theorem span_ge_length (xs : List UInt8) (start stop : Nat) (h : xs.length ≤ s
     span xs start stop = [] := by
   have : xs.drop start = [] := List.drop_eq_nil_of_le h
   simp [span, this]
-
-theorem numberWrites_empty : numberWrites [] = false := rfl
 
 theorem primitiveRaw_of_sentinel (w : Walker)
     (hpos : w.pos ≠ 0)
