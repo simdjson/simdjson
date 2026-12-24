@@ -544,6 +544,46 @@ namespace number_tests {
     TEST_SUCCEED();
   }
 
+  bool malformed_numbers() {
+    TEST_START();
+    ondemand::parser parser;
+    // For an integer, the error depends on whether the digits fit in 64 bits.
+    const std::pair<const char *, error_code> cases[] = {
+      {"18446744073709551615x", NUMBER_ERROR},
+      {"-9223372036854775808x", NUMBER_ERROR},
+      {"9223372036854775808x", NUMBER_ERROR},
+      {"-0x", NUMBER_ERROR},
+      {"10000000000000000000x", NUMBER_ERROR},
+      {"19999999999999999999x", BIGINT_ERROR},
+      {"20000000000000000000x", BIGINT_ERROR},
+      {"18446744073709551616x", BIGINT_ERROR},
+      {"100000000000000000000x", BIGINT_ERROR},
+      {"-10000000000000000000x", BIGINT_ERROR},
+      {"-9223372036854775809x", BIGINT_ERROR},
+      // Not integers, so that the number of digits does not matter.
+      {"18446744073709551616.", NUMBER_ERROR},
+      {"18446744073709551616e", NUMBER_ERROR},
+      {"18446744073709551616E+", NUMBER_ERROR},
+      {"18446744073709551616e0x", NUMBER_ERROR},
+      {"1.5x", NUMBER_ERROR},
+      {"1e5x", NUMBER_ERROR},
+      {"1.5e3x", NUMBER_ERROR}
+    };
+    for (const auto &test_case : cases) {
+      padded_string docdata = std::string(test_case.first);
+      ondemand::document doc;
+      ASSERT_SUCCESS(parser.iterate(docdata).get(doc));
+      ASSERT_ERROR(doc.get_number(), test_case.second);
+      std::string array = "[";
+      array += test_case.first;
+      array += "]";
+      padded_string arraydata = array;
+      ASSERT_SUCCESS(parser.iterate(arraydata).get(doc));
+      ASSERT_ERROR(doc.at(0).get_number(), test_case.second);
+    }
+    TEST_SUCCEED();
+  }
+
   bool gigantic_big_int() {
     TEST_START();
     ondemand::parser parser;
@@ -1241,6 +1281,7 @@ namespace number_tests {
            big_int_not_zero() &&
            positive_big_int() &&
            negative_big_int() &&
+           malformed_numbers() &&
            issue2099() &&
            issue2093() &&
            issue2045() &&

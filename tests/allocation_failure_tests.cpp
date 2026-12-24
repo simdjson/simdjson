@@ -22,7 +22,15 @@ size_t fired = 0;
 size_t missed = 0;
 } // namespace
 
-void *operator new[](size_t n, const std::nothrow_t &) noexcept {
+// If GCC inlines only one of new and delete, it sees malloc without free, or the reverse, and warns. Not
+// simdjson_never_inline, which contains the keyword inline: it is not allowed for these functions.
+#if defined(__GNUC__)
+#define NEVER_INLINE __attribute__((noinline))
+#else
+#define NEVER_INLINE
+#endif
+
+NEVER_INLINE void *operator new[](size_t n, const std::nothrow_t &) noexcept {
   if (fail_size != 0 && n == fail_size) {
     fail_size = 0;
     injected++;
@@ -30,7 +38,7 @@ void *operator new[](size_t n, const std::nothrow_t &) noexcept {
   }
   return std::malloc(n == 0 ? 1 : n);
 }
-void *operator new[](size_t n) {
+NEVER_INLINE void *operator new[](size_t n) {
   void *p = std::malloc(n == 0 ? 1 : n);
   if (p == nullptr) {
 #if __cpp_exceptions
@@ -41,9 +49,9 @@ void *operator new[](size_t n) {
   }
   return p;
 }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete[](void *p, size_t) noexcept { std::free(p); }
-void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p, size_t) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
 
 #if __cpp_exceptions
 namespace {
@@ -52,7 +60,7 @@ namespace {
 size_t fail_at_least = 0;
 } // namespace
 
-void *operator new(size_t n) {
+NEVER_INLINE void *operator new(size_t n) {
   if (fail_at_least != 0 && n >= fail_at_least) {
     fail_at_least = 0;
     injected++;
@@ -62,12 +70,12 @@ void *operator new(size_t n) {
   if (p == nullptr) { throw std::bad_alloc(); }
   return p;
 }
-void *operator new(size_t n, const std::nothrow_t &) noexcept {
+NEVER_INLINE void *operator new(size_t n, const std::nothrow_t &) noexcept {
   return std::malloc(n == 0 ? 1 : n);
 }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete(void *p, size_t) noexcept { std::free(p); }
-void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p, size_t) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
 #endif
 
 using namespace simdjson;
@@ -230,6 +238,33 @@ bool dom_depth_failure() {
   TEST_SUCCEED();
 }
 
+// A number that is the whole document is parsed from a copy.
+bool dom_root_number_failure() {
+  TEST_START();
+  const auto json = "123456789012345678901234"_padded;
+  dom::parser parser;
+  parser.number_as_string(true);
+  for (const bool unpadded : {false, true}) {
+    const auto parse = [&]() {
+      return unpadded ? parser.parse_unpadded(json.data(), json.size()) : parser.parse(json);
+    };
+    ASSERT_RESULT( parse().get_bigint(), std::string_view("123456789012345678901234") );
+    const size_t before = injected;
+    fail_size = json.size() + SIMDJSON_PADDING;
+    const error_code err = parse().error();
+    fail_size = 0;
+    if (injected == before) {
+      std::cout << "  injection did not fire, skipping" << std::endl;
+      missed++;
+    } else {
+      fired++;
+      ASSERT_ERROR( err, MEMALLOC );
+    }
+    ASSERT_RESULT( parse().get_bigint(), std::string_view("123456789012345678901234") );
+  }
+  TEST_SUCCEED();
+}
+
 bool write_file(const char *path, const std::string &content) {
   std::FILE *fp = std::fopen(path, "wb");
   if (fp == nullptr) { return false; }
@@ -335,6 +370,7 @@ bool run() {
          ondemand_depth_failure() &&
          dom_structural_indexes_failure() &&
          dom_depth_failure() &&
+         dom_root_number_failure() &&
          dom_load_failure();
 }
 

@@ -2101,7 +2101,7 @@ namespace document_stream_tests {
   // parse_many() must honor number_as_string() on a parser that never ran parse().
   bool parse_many_number_as_string() {
     TEST_START();
-    auto input = simdjson::padded_string(std::string("[123456789012345678901234]\n{\"b\": 1}\n987654321098765432109876\n"));
+    auto input = simdjson::padded_string(std::string("111111111111111111111111\n[123456789012345678901234]\n{\"b\": 1}\n987654321098765432109876\n"));
     simdjson::dom::parser parser;
     parser.number_as_string(true);
     simdjson::dom::document_stream stream;
@@ -2112,7 +2112,7 @@ namespace document_stream_tests {
       ASSERT_SUCCESS(doc.get(element));
       documents << element << "|";
     }
-    ASSERT_EQUAL(documents.str(), "[123456789012345678901234]|{\"b\":1}|987654321098765432109876|");
+    ASSERT_EQUAL(documents.str(), "111111111111111111111111|[123456789012345678901234]|{\"b\":1}|987654321098765432109876|");
     TEST_SUCCEED();
   }
 
