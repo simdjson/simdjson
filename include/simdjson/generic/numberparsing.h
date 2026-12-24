@@ -949,7 +949,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
