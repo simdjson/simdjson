@@ -230,6 +230,8 @@ bool reject_similar_prefix() {
       {"Inform", TAPE_ERROR},    {"Information", TAPE_ERROR},
       {"-Nope", NUMBER_ERROR},   {"-nope", NUMBER_ERROR},
       {"-Infant", NUMBER_ERROR}, {"-Information", NUMBER_ERROR},
+      {"00NaN", NUMBER_ERROR},   {"01Infinity", NUMBER_ERROR},
+      {"-00inf", NUMBER_ERROR},
   };
   for (auto c : cases) {
     dom::parser parser;
