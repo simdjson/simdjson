@@ -25,6 +25,13 @@ public:
   std::unique_ptr<bool[]> is_array{};
   /** Document passed to stage 2 */
   dom::document *doc{};
+  /**
+   * The string buffer and the tape of doc, so that stage 2 needs one load instead of two for every string, array
+   * and object. Stage 2 sets them for each document. They are not valid afterwards, because the document can be
+   * moved, enlarged by another parser, or destroyed.
+   */
+  const uint8_t *string_buf{};
+  uint64_t *tape{};
 
   inline dom_parser_implementation() noexcept;
   inline dom_parser_implementation(dom_parser_implementation &&other) noexcept;

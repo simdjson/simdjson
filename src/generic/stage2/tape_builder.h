@@ -131,6 +131,8 @@ private:
       internal::dom_parser_implementation &parser, dom::document &doc) noexcept {
     dom_parser_implementation &dom_parser = static_cast<dom_parser_implementation &>(parser);
     dom_parser.doc = &doc;
+    dom_parser.string_buf = doc.string_buf.get();
+    dom_parser.tape = doc.tape.get();
     json_iterator iter(dom_parser, STREAMING ? dom_parser.next_structural_index : 0);
     tape_builder_impl<UNPADDED> builder(doc);
     return iter.walk_document<STREAMING, UNPADDED, BOUNDED>(builder);
@@ -182,7 +184,7 @@ template <bool UNPADDED>
 simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::visit_document_end(json_iterator &iter) noexcept {
   constexpr uint32_t start_tape_index = 0;
   tape.append(start_tape_index, internal::tape_type::ROOT);
-  tape_writer::write(iter.dom_parser.doc->tape[start_tape_index], next_tape_index(iter), internal::tape_type::ROOT);
+  tape_writer::write(iter.dom_parser.tape[start_tape_index], next_tape_index(iter), internal::tape_type::ROOT);
   return SUCCESS;
 }
 template <bool UNPADDED>
@@ -259,7 +261,7 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
     // token is malformed (e.g. "123456789123456789123x").
     if (jsoncharutils::is_not_structural_or_whitespace(*p)) { return NUMBER_ERROR; }
     size_t len = size_t(p - num);
-    tape.append(current_string_buf_loc - iter.dom_parser.doc->string_buf.get(), internal::tape_type::BIGINT);
+    tape.append(current_string_buf_loc - iter.dom_parser.string_buf, internal::tape_type::BIGINT);
     uint8_t *dst = current_string_buf_loc + sizeof(uint32_t);
     memcpy(dst, num, len);
     dst += len;
@@ -412,7 +414,7 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
 
 template <bool UNPADDED>
 simdjson_inline uint32_t tape_builder_impl<UNPADDED>::next_tape_index(json_iterator &iter) const noexcept {
-  return uint32_t(tape.next_tape_loc - iter.dom_parser.doc->tape.get());
+  return uint32_t(tape.next_tape_loc - iter.dom_parser.tape);
 }
 
 template <bool UNPADDED>
@@ -440,14 +442,14 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::end
   // the convention being that a cnt of 0xffffff or more is undetermined in value (>=  0xffffff).
   const uint32_t count = iter.dom_parser.open_containers[iter.depth].count;
   const uint32_t cntsat = count > 0xFFFFFF ? 0xFFFFFF : count;
-  tape_writer::write(iter.dom_parser.doc->tape[start_tape_index], next_tape_index(iter) | (uint64_t(cntsat) << 32), start);
+  tape_writer::write(iter.dom_parser.tape[start_tape_index], next_tape_index(iter) | (uint64_t(cntsat) << 32), start);
   return SUCCESS;
 }
 
 template <bool UNPADDED>
 simdjson_inline uint8_t *tape_builder_impl<UNPADDED>::on_start_string(json_iterator &iter) noexcept {
   // we advance the point, accounting for the fact that we have a NULL termination
-  tape.append(current_string_buf_loc - iter.dom_parser.doc->string_buf.get(), internal::tape_type::STRING);
+  tape.append(current_string_buf_loc - iter.dom_parser.string_buf, internal::tape_type::STRING);
   return current_string_buf_loc + sizeof(uint32_t);
 }
 
