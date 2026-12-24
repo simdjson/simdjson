@@ -100,42 +100,36 @@ private:
   simdjson_inline void on_end_string(uint8_t *dst) noexcept;
 }; // struct tape_builder_impl
 
-// Thin entry so each architecture's stage2() keeps calling
-// tape_builder::parse_document<STREAMING> unchanged. It chooses the bounds-safe
-// (unpadded) or the regular (padded) tape_builder_impl ONCE per document, so the
-// choice is a compile-time constant inside the walk: the padded path carries no
-// extra branch or load (see tape_builder_impl::visit_string). Each walk is a
-// function of its own (build_tape), so that the compiler allocates the
-// registers of each one independently.
+// The entry points of stage 2.
 struct tape_builder {
-  template<bool STREAMING, bool BOUNDED = false>
+  // Chooses the bounds-safe (unpadded) or the regular (padded) tape_builder_impl
+  // ONCE per document, so the choice is a compile-time constant inside the walk:
+  // the padded path carries no extra branch or load (see
+  // tape_builder_impl::visit_string).
   simdjson_warn_unused static simdjson_inline error_code parse_document(
       dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
     if (dom_parser._unpadded) {
-      return build_tape<STREAMING, /*UNPADDED=*/true, BOUNDED>(dom_parser, doc);
+      return build_tape</*STREAMING=*/false, /*UNPADDED=*/true, /*BOUNDED=*/false>(dom_parser, doc);
     }
-    return build_tape<STREAMING, /*UNPADDED=*/false, BOUNDED>(dom_parser, doc);
+    return build_tape</*STREAMING=*/false, /*UNPADDED=*/false, /*BOUNDED=*/false>(dom_parser, doc);
   }
 
-  // The stage 2 entry points of dom::document_stream, which picks one per batch
-  // (see internal::dom_parser_implementation::stage2_next_function). Out of
-  // line, so that stage2_next() can share the code.
-  simdjson_warn_unused static simdjson_never_inline error_code parse_next_document(
-      internal::dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
-    return parse_document<true>(static_cast<dom_parser_implementation &>(dom_parser), doc);
-  }
-
-  // A document of a stream batch that stage 2 must bound to its structural
-  // indexes (see internal::dom_parser_implementation::_bounded_batch).
-  simdjson_warn_unused static simdjson_never_inline error_code parse_next_bounded_document(
-      internal::dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
-    return parse_document</*STREAMING=*/true, /*BOUNDED=*/true>(static_cast<dom_parser_implementation &>(dom_parser), doc);
+  // Parses the next document of a dom::document_stream, which picks one of the two functions per batch
+  // (see internal::dom_parser_implementation::stage2_next_function). BOUNDED is for a batch in which
+  // stage 2 must stop at its structural indexes (see internal::dom_parser_implementation::_bounded_batch).
+  // The documents of a stream always have padding.
+  template<bool BOUNDED>
+  static constexpr internal::dom_parser_implementation::stage2_next_function_t next_document() noexcept {
+    return build_tape</*STREAMING=*/true, /*UNPADDED=*/false, BOUNDED>;
   }
 
 private:
+  // Each walk is a function of its own, so that the compiler allocates the registers of each one
+  // independently. It takes the base class, so that a stream can call it without another function between.
   template<bool STREAMING, bool UNPADDED, bool BOUNDED>
   simdjson_warn_unused static simdjson_never_inline error_code build_tape(
-      dom_parser_implementation &dom_parser, dom::document &doc) noexcept {
+      internal::dom_parser_implementation &parser, dom::document &doc) noexcept {
+    dom_parser_implementation &dom_parser = static_cast<dom_parser_implementation &>(parser);
     dom_parser.doc = &doc;
     json_iterator iter(dom_parser, STREAMING ? dom_parser.next_structural_index : 0);
     tape_builder_impl<UNPADDED> builder(doc);
