@@ -447,6 +447,23 @@ bool reject_similar_prefix() {
   TEST_SUCCEED();
 }
 
+bool reject_digits_before_nan_inf() {
+  TEST_START();
+  for (const char *atom : {"00NaN", "01Infinity", "-00inf"}) {
+    ondemand::parser parser;
+    ondemand::document doc;
+    ondemand::number number;
+    const padded_string document(std::string{atom});
+    ASSERT_SUCCESS(parser.iterate(document).get(doc));
+    ASSERT_ERROR(doc.get_number().get(number), NUMBER_ERROR);
+
+    const padded_string array(std::string("[") + atom + "]");
+    ASSERT_SUCCESS(parser.iterate(array).get(doc));
+    ASSERT_ERROR(doc.at(0).get_number().get(number), NUMBER_ERROR);
+  }
+  TEST_SUCCEED();
+}
+
 bool reject_truncated_atoms() {
   TEST_START();
   for (auto atom : {"N", "Na", "na", "I", "In", "Infinit"}) {
@@ -481,6 +498,7 @@ bool run() {
          && reject_trailing_junk()        //
          && reject_similar_prefix()       //
          && reject_truncated_atoms()      //
+         && reject_digits_before_nan_inf() //
          && parse_nan_float()             //
          && parse_infinity_float()        //
          && parse_negative_infinity_float()      //
