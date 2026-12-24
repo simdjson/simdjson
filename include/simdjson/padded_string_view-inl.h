@@ -9,9 +9,6 @@
 // for page size computation.
 #if SIMDJSON_HAS_UNISTD_H
   #include <unistd.h>
-  #if defined(__APPLE__)
-    #include <sys/sysctl.h>
-  #endif
 #endif
 
 
