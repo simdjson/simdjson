@@ -37,7 +37,7 @@ inline const std::string error_message(int error) noexcept {
 }
 #endif // SIMDJSON_DISABLE_DEPRECATED_API
 
-inline std::ostream& operator<<(std::ostream& out, error_code error) noexcept {
+inline std::ostream& operator<<(std::ostream& out, error_code error) {
   return out << error_message(error);
 }
 

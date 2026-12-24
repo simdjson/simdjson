@@ -826,66 +826,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(SIMDJSON_IMPLEMENTATION::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<SIMDJSON_IMPLEMENTATION::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, SIMDJSON_IMPLEMENTATION::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -903,9 +843,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -927,9 +864,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         SIMDJSON_IMPLEMENTATION::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {

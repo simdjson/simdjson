@@ -976,7 +976,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -1147,7 +1147,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -1329,7 +1329,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -1458,7 +1458,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 

@@ -1695,7 +1695,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;

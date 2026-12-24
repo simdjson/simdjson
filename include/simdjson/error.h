@@ -86,7 +86,7 @@ inline const char *error_message(error_code error) noexcept;
 /**
  * Write the error message to the output stream
  */
-inline std::ostream& operator<<(std::ostream& out, error_code error) noexcept;
+inline std::ostream& operator<<(std::ostream& out, error_code error);
 
 /**
  * Exception thrown when an exception-supporting simdjson method is called

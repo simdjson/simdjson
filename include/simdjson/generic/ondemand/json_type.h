@@ -126,7 +126,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
