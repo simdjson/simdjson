@@ -85,19 +85,34 @@ namespace internal {
  * Minifier/formatter code.
  **/
 
+// Near the end of the buffer, grow only if the actual digits do not fit.
+template <class formatter>
+inline void
+base_formatter<formatter>::append_integer_slow(uint64_t magnitude, bool negative) {
+  simdjson_indeterminate char digits[21];
+  digits[0] = '-';
+  chars(digits + !negative, write_uint(digits + 1, magnitude));
+}
+
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(uint64_t x) {
-  simdjson_indeterminate char number_buffer[24];
-  chars(number_buffer + 1, write_uint(number_buffer + 1, x));
+  if (simdjson_unlikely(buffer.remaining() < 20)) {
+    return append_integer_slow(x, false);
+  }
+  buffer.set_end(write_uint(buffer.reserve(20), x));
 }
 
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(int64_t x) {
-  simdjson_indeterminate char number_buffer[24];
   // 0 - uint64_t(x) is the magnitude, also for INT64_MIN.
-  char *end = write_uint(number_buffer + 1, x < 0 ? 0 - uint64_t(x) : uint64_t(x));
-  number_buffer[0] = '-';
-  chars(number_buffer + (x >= 0), end);
+  const uint64_t magnitude = x < 0 ? 0 - uint64_t(x) : uint64_t(x);
+  if (simdjson_unlikely(buffer.remaining() < 21)) {
+    return append_integer_slow(magnitude, x < 0);
+  }
+  // Reserve space for the optional sign and the 20 bytes write_uint requires.
+  char *out = buffer.reserve(21);
+  *out = '-';
+  buffer.set_end(write_uint(out + (x < 0), magnitude));
 }
 
 template <class formatter>

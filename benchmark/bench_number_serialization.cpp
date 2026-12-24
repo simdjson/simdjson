@@ -144,9 +144,9 @@ void register_benchmarks() {
     append_numbers(state, make_uint64_full());
   });
   // canada and mesh are mostly floating-point numbers, numbers.json is only
-  // numbers, twitter has few.
+  // numbers, twitter has few, and citm_catalog contains many integer IDs.
   for (const char *file : {"canada.json", "mesh.json", "numbers.json", "random.json",
-                           "twitter.json"}) {
+                           "twitter.json", "citm_catalog.json"}) {
     benchmark::RegisterBenchmark((std::string("dom_to_string/") + file).c_str(),
                                  [file](benchmark::State &state) { dom_to_string(state, file); });
   }
