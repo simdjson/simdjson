@@ -140,6 +140,41 @@ simdjson_inline bool handle_unicode_codepoint_wobbly(const uint8_t **src_ptr,
 }
 
 
+// Kernels that scan 16 bytes at a time call this function after an escape: a scan
+// costs more than it saves when the next escape is a few bytes away. It decodes
+// the escapes at src and the short raw spans between them, and gives up after
+// NEARBY_ESCAPE_WINDOW raw bytes without an escape.
+// Returns false when an escape is invalid. Otherwise, src is at the closing quote
+// or at a position where the scanner can resume.
+// When BOUNDED, Unicode escapes are decoded only if 12 bytes can be read before buf_end.
+constexpr int NEARBY_ESCAPE_WINDOW = 4;
+template <bool WOBBLY, bool BOUNDED>
+simdjson_warn_unused simdjson_inline bool decode_nearby_escapes(const uint8_t *&src, uint8_t *&dst,
+                                                                bool allow_replacement, const uint8_t *buf_end) {
+  while (true) {
+    while (src[0] == '\\') {
+      if (src[1] == 'u') {
+        if (BOUNDED && buf_end - src < 12) { return true; }
+        if (!(WOBBLY ? handle_unicode_codepoint_wobbly(&src, &dst)
+                     : handle_unicode_codepoint(&src, &dst, allow_replacement))) {
+          return false;
+        }
+      } else {
+        const uint8_t escape_result = escape_map[src[1]];
+        if (escape_result == 0u) { return false; }
+        *dst++ = escape_result;
+        src += 2;
+      }
+    }
+    int i = 0;
+    while (src[0] != '\\') {
+      if (src[0] == '"' || i == NEARBY_ESCAPE_WINDOW) { return true; }
+      *dst++ = *src++;
+      i++;
+    }
+  }
+}
+
 /**
  * Unescape a valid UTF-8 string from src to dst, stopping at a final unescaped quote. There
  * must be an unescaped quote terminating the string. It returns the final output
@@ -196,6 +231,10 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
           *dst++ = escape_result;
           src += 2;
         }
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<false, false>(src, dst, allow_replacement, nullptr)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
@@ -256,6 +295,10 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
         dst[bs_dist] = escape_result;
         src += bs_dist + 2;
         dst += bs_dist + 1;
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<false, true>(src, dst, allow_replacement, buf_end)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       src += backslash_and_quote::BYTES_PROCESSED;
@@ -322,6 +365,10 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t 
           *dst++ = escape_result;
           src += 2;
         }
+      }
+      SIMDJSON_IF_CONSTEXPR (backslash_and_quote::BYTES_PROCESSED <= 16) {
+        if (!decode_nearby_escapes<true, false>(src, dst, false, nullptr)) { return nullptr; }
+        if (src[0] == '"') { return dst; }
       }
     } else {
       /* they are the same. Since they can't co-occur, it means we
