@@ -5,6 +5,9 @@
 #include "simdjson/dom/fractured_json.h"
 #include "simdjson/internal/json_structure_analyzer.h"
 
+#include <cstdint>
+#include <vector>
+
 namespace simdjson {
 namespace internal {
 
@@ -27,6 +30,18 @@ public:
 
   /** CRTP hook: print space (context-aware) */
   simdjson_inline void print_space();
+
+  /** Append count ASCII spaces in bulk. */
+  simdjson_inline void spaces(size_t count);
+
+  /** Reserve room for at least n additional bytes in the backing buffer. */
+  simdjson_inline void reserve(size_t n);
+
+  /** Current byte count written to the backing buffer. */
+  simdjson_inline size_t size() const noexcept;
+
+  /** Rewind the backing buffer to a previously recorded size. */
+  simdjson_inline void truncate(size_t new_size) noexcept;
 
   /** Set the current layout mode */
   void set_layout_mode(layout_mode mode);
@@ -96,6 +111,14 @@ private:
   structure_analyzer analyzer_;
   fractured_json_options options_;
 
+  /** Reusable re-entrant scratch stacks for table row formatting (zero per-row allocations). */
+  std::vector<uint8_t> scratch_found_{};
+  std::vector<dom::element> scratch_values_{};
+  std::vector<size_t> scratch_metrics_{};
+
+  /** Pre-reserve output buffer based on estimated inline length. */
+  void reserve_for_metrics(const element_metrics& metrics);
+
   /** Format an element using pre-computed metrics */
   void format_element(const dom::element& elem, const element_metrics& metrics, size_t depth,
                        bool has_trailing_comma = false, size_t key_width = 0);
@@ -122,26 +145,27 @@ private:
 
   /** Write one object row's columns */
   void format_table_object_row(const dom::object& obj, const element_metrics& row_metrics,
-                                const std::vector<table_column>& columns, size_t depth);
+                                const std::vector<table_column>& columns,
+                                const table_column_map& key_index,
+                                bool nested, size_t depth);
 
   /** Write one array row's columns */
   void format_table_array_row(const dom::array& arr, const element_metrics& row_metrics,
-                               const std::vector<table_column>& columns, size_t depth);
+                               const std::vector<table_column>& columns,
+                               bool nested, size_t depth);
 
   /** Dispatches to format_table_object_row/format_table_array_row based on elem's type. */
   void format_table_row(const dom::element& elem, const element_metrics& row_metrics,
-                        const std::vector<table_column>& columns, size_t depth);
+                        const table_metrics& tm, size_t depth);
 
   /** Row for a uniform scalar array: writes elem inline, then pads to width so every row lines up. */
   void format_table_scalar_row(const dom::element& elem, const element_metrics& row_metrics,
                                 size_t width, table_column_type column_type);
 
   /** Shared per-column writer: recurses if the column has children,
-   * otherwise writes a plain padded value or blank. */
+   * otherwise writes a plain padded value or blank. Uses scratch stacks starting at base. */
   void format_table_row_columns(const std::vector<table_column>& columns,
-                                 const std::vector<bool>& found,
-                                 const std::vector<dom::element>& values,
-                                 const std::vector<const element_metrics*>& value_metrics,
+                                 size_t base,
                                  size_t depth);
 
   /** Writes a single aligned leaf value */
@@ -166,7 +190,7 @@ private:
   void format_object_expanded(const dom::object& obj, const element_metrics& metrics, size_t depth);
 
   /** Format a scalar value */
-  void format_scalar(const dom::element& elem);
+  void format_scalar(const dom::element& elem, const element_metrics& metrics);
 
   /** Whether to pad this container's own brackets. */
   bool bracket_padding_for(const element_metrics& metrics) const;

@@ -8,6 +8,7 @@
 #include "simdjson/dom/object-inl.h"
 #include "simdjson/dom/parser-inl.h"
 #include "simdjson/padded_string.h"
+#include "simdjson/internal/json_escape.h"
 #include "simdjson/internal/json_structure_analyzer.h"
 #include "simdjson/internal/fractured_formatter.h"
 
@@ -15,154 +16,333 @@
 #include <algorithm>
 #include <cstring>
 #include <iterator>
-#include <unordered_map>
+#include <limits>
+#ifdef _MSC_VER
+#include <intrin.h>
+#endif
 
 namespace simdjson {
 namespace internal {
 
 //
+// Table Column Hash Map Implementation
+//
+
+inline void table_column_map::grow() {
+  const size_t new_cap = slots.empty() ? 16 : slots.size() * 2;
+  std::vector<slot> new_slots(new_cap);
+  const size_t mask = new_cap - 1;
+  for (const slot& s : slots) {
+    if (s.index == empty_slot) {
+      continue;
+    }
+    size_t pos = static_cast<size_t>(s.hash) & mask;
+    while (new_slots[pos].index != empty_slot) {
+      pos = (pos + 1) & mask;
+    }
+    new_slots[pos] = s;
+  }
+  slots.swap(new_slots);
+}
+
+inline size_t table_column_map::find(std::string_view key,
+                                     const std::vector<table_column>& columns) const noexcept {
+  if (slots.empty()) {
+    return columns.size();
+  }
+  const uint64_t h = hash_key(key);
+  const size_t mask = slots.size() - 1;
+  size_t pos = static_cast<size_t>(h) & mask;
+  while (true) {
+    const slot& s = slots[pos];
+    if (s.index == empty_slot) {
+      return columns.size();
+    }
+    if (s.hash == h && columns[s.index].key == key) {
+      return static_cast<size_t>(s.index);
+    }
+    pos = (pos + 1) & mask;
+  }
+}
+
+inline void table_column_map::insert(std::string_view key, size_t col_idx) {
+  if ((count + 1) * 2 >= slots.size()) {
+    grow();
+  }
+  const uint64_t h = hash_key(key);
+  const size_t mask = slots.size() - 1;
+  size_t pos = static_cast<size_t>(h) & mask;
+  while (slots[pos].index != empty_slot) {
+    pos = (pos + 1) & mask;
+  }
+  slots[pos] = slot(h, static_cast<uint32_t>(col_idx));
+  count++;
+}
+
+//
+// Portable Leading-Zeroes Helper (non-zero 64-bit input)
+//
+
+simdjson_inline int fractured_leading_zeroes_u64(uint64_t x) noexcept {
+#ifdef _MSC_VER
+  unsigned long idx;
+#if defined(_M_X64) || defined(_M_ARM64)
+  _BitScanReverse64(&idx, x);
+  return 63 - static_cast<int>(idx);
+#else
+  if (_BitScanReverse(&idx, static_cast<unsigned long>(x >> 32))) {
+    return 31 - static_cast<int>(idx);
+  }
+  _BitScanReverse(&idx, static_cast<unsigned long>(x));
+  return 63 - static_cast<int>(idx);
+#endif
+#else
+  return __builtin_clzll(x);
+#endif
+}
+
+template <typename T = void> struct decimal_pow10_table {
+  static constexpr uint64_t values[20] = {
+      1ULL,
+      10ULL,
+      100ULL,
+      1000ULL,
+      10000ULL,
+      100000ULL,
+      1000000ULL,
+      10000000ULL,
+      100000000ULL,
+      1000000000ULL,
+      10000000000ULL,
+      100000000000ULL,
+      1000000000000ULL,
+      10000000000000ULL,
+      100000000000000ULL,
+      1000000000000000ULL,
+      10000000000000000ULL,
+      100000000000000000ULL,
+      1000000000000000000ULL,
+      10000000000000000000ULL
+  };
+};
+
+#if !SIMDJSON_CPLUSPLUS17
+template <typename T> constexpr uint64_t decimal_pow10_table<T>::values[20];
+#endif
+
+//
 // Structure Analyzer Implementation
 //
 
-inline element_metrics structure_analyzer::analyze(const dom::element& elem,
-                                                    const fractured_json_options& opts) {
+inline size_t structure_analyzer::analyze(const dom::element& elem,
+                                           const fractured_json_options& opts) {
+  clear();
   current_opts_ = &opts;
-  return analyze_element(elem, 0);
+  nodes_.emplace_back();
+  analyze_element(elem, 0, 0);
+  return 0;
 }
 
 inline void structure_analyzer::clear() {
   current_opts_ = nullptr;
+  nodes_.clear();
+  tables_.clear();
+  double_cache_.clear();
+  double_cache_size_ = 0;
 }
 
-inline element_metrics structure_analyzer::analyze_array(const dom::array& arr,
-                                                          const fractured_json_options& opts) {
+inline size_t structure_analyzer::analyze_array(const dom::array& arr,
+                                                 const fractured_json_options& opts) {
+  clear();
   current_opts_ = &opts;
-  return analyze_array(arr, 0);
+  nodes_.emplace_back();
+  analyze_array(arr, 0, 0);
+  return 0;
 }
 
-inline element_metrics structure_analyzer::analyze_object(const dom::object& obj,
-                                                           const fractured_json_options& opts) {
+inline size_t structure_analyzer::analyze_object(const dom::object& obj,
+                                                  const fractured_json_options& opts) {
+  clear();
   current_opts_ = &opts;
-  return analyze_object(obj, 0);
+  nodes_.emplace_back();
+  analyze_object(obj, 0, 0);
+  return 0;
 }
 
-inline element_metrics structure_analyzer::analyze_element(const dom::element& elem, size_t depth) const {
+inline void structure_analyzer::analyze_element(const dom::element& elem, size_t depth, size_t node_idx) {
   switch (elem.type()) {
     case dom::element_type::ARRAY: {
       dom::array arr;
       if (elem.get_array().get(arr) == SUCCESS) {
-        return analyze_array(arr, depth);
+        analyze_array(arr, depth, node_idx);
+        return;
       }
-      break;
+      nodes_[node_idx] = element_metrics{};
+      return;
     }
     case dom::element_type::OBJECT: {
       dom::object obj;
       if (elem.get_object().get(obj) == SUCCESS) {
-        return analyze_object(obj, depth);
+        analyze_object(obj, depth, node_idx);
+        return;
       }
-      break;
+      nodes_[node_idx] = element_metrics{};
+      return;
     }
-    default:
-      // Handle all scalar types with a helper
-      return analyze_scalar(elem);
-  }
-  return element_metrics{};
-}
-
-inline element_metrics structure_analyzer::analyze_scalar(const dom::element& elem) const {
-  element_metrics metrics;
-  metrics.complexity = 0;
-  metrics.child_count = 0;
-  metrics.can_inline = true;
-
-  switch (elem.type()) {
     case dom::element_type::STRING: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       std::string_view str;
       if (elem.get_string().get(str) == SUCCESS) {
         metrics.estimated_inline_len = estimate_string_length(str);
       }
-      break;
+      return;
     }
     case dom::element_type::INT64: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       int64_t val;
       if (elem.get_int64().get(val) == SUCCESS) {
         metrics.estimated_inline_len = estimate_number_length(val);
       }
-      break;
+      return;
     }
     case dom::element_type::UINT64: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       uint64_t val;
       if (elem.get_uint64().get(val) == SUCCESS) {
         metrics.estimated_inline_len = estimate_number_length(val);
       }
-      break;
+      return;
     }
     case dom::element_type::DOUBLE: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       double val;
       if (elem.get_double().get(val) == SUCCESS) {
-        metrics.estimated_inline_len = estimate_number_length(val);
+        uint32_t cache_offset = 0;
+        bool cached = false;
+        metrics.estimated_inline_len = estimate_number_length(val, cache_offset, cached);
+        if (cached) {
+          metrics.first_child = cache_offset;
+          metrics.flags |= element_metrics::flag_has_double_cache;
+        }
       }
-      break;
+      return;
     }
     case dom::element_type::BIGINT: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       std::string_view digits;
       if (elem.get_bigint().get(digits) == SUCCESS) {
         metrics.estimated_inline_len = digits.size();
       }
-      break;
+      return;
     }
     case dom::element_type::BOOL: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       bool val;
       if (elem.get_bool().get(val) == SUCCESS) {
         metrics.estimated_inline_len = val ? 4 : 5; // "true" or "false"
       }
-      break;
+      return;
     }
-    case dom::element_type::NULL_VALUE:
+    case dom::element_type::NULL_VALUE: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
       metrics.estimated_inline_len = 4; // "null"
-      break;
-    default:
-      break;
+      return;
+    }
+    default: {
+      element_metrics& metrics = nodes_[node_idx];
+      metrics.flags = element_metrics::flag_can_inline;
+      return;
+    }
   }
-
-  return metrics;
 }
 
-inline element_metrics structure_analyzer::analyze_array(const dom::array& arr,
-                                                          size_t depth) const {
-  element_metrics metrics;
-  metrics.complexity = 1; // At least 1 for being an array
-  metrics.estimated_inline_len = 2; // "[]"
-  metrics.child_count = 0;
-
-  size_t max_child_complexity = 0;
-  bool first = true;
-
-  for (dom::element child : arr) {
-    if (!first) {
-      metrics.estimated_inline_len += current_opts_->comma_padding ? 2 : 1; // ", " or ","
+inline void structure_analyzer::analyze_array(const dom::array& arr,
+                                              size_t depth,
+                                              size_t node_idx) {
+  size_t count = arr.size();
+  if (simdjson_unlikely(count == internal::JSON_COUNT_MASK)) {
+    count = 0;
+    for (dom::element unused : arr) {
+      (void)unused;
+      count++;
     }
-    first = false;
-
-    element_metrics child_metrics = analyze_element(child, depth + 1);
-    metrics.estimated_inline_len += child_metrics.estimated_inline_len;
-    max_child_complexity = (std::max)(max_child_complexity, child_metrics.complexity);
-    metrics.child_count++;
-    metrics.children.push_back(std::move(child_metrics));
   }
 
-  // Complexity is 1 + max child complexity
-  metrics.complexity = 1 + max_child_complexity;
+  const size_t first_child = nodes_.size();
+  if (count > 0) {
+    nodes_.resize(first_child + count);
+  }
+
+  size_t estimated_inline_len = 2; // "[]"
+  size_t children_inline_sum = 0;
+  size_t max_child_complexity = 0;
+  size_t max_child_len = 0;
+  table_column_type elem_common = table_column_type::unknown;
+  bool saw_null = false;
+  const size_t comma_len = current_opts_->comma_padding ? 2 : 1; // ", " or ","
+
+  size_t child_idx = 0;
+  for (dom::element child : arr) {
+    if (child_idx > 0) {
+      estimated_inline_len += comma_len;
+    }
+
+    const size_t child_node = first_child + child_idx;
+    analyze_element(child, depth + 1, child_node);
+    const element_metrics& child_metrics = nodes_[child_node];
+    estimated_inline_len += child_metrics.estimated_inline_len;
+    children_inline_sum += child_metrics.estimated_inline_len;
+    const size_t child_complexity = static_cast<size_t>(child_metrics.complexity);
+    if (child_complexity > max_child_complexity) {
+      max_child_complexity = child_complexity;
+    }
+    if (child_metrics.estimated_inline_len > max_child_len) {
+      max_child_len = child_metrics.estimated_inline_len;
+    }
+
+    table_column_type t = classify_table_value(child.type());
+    if (t == table_column_type::unknown) {
+      saw_null = true;
+    } else if (elem_common == table_column_type::unknown) {
+      elem_common = t;
+    } else if (t != elem_common) {
+      elem_common = table_column_type::mixed;
+    }
+
+    child_idx++;
+  }
+
+  const size_t complexity = 1 + max_child_complexity;
+  element_metrics metrics;
+  metrics.complexity = complexity > (std::numeric_limits<uint16_t>::max)()
+      ? (std::numeric_limits<uint16_t>::max)() : static_cast<uint16_t>(complexity);
+  metrics.child_count = static_cast<uint32_t>(child_idx);
+  metrics.first_child = static_cast<uint32_t>(first_child);
+  if (child_idx > 0) {
+    const size_t avg_len = children_inline_sum / child_idx;
+    metrics.aux = avg_len > (std::numeric_limits<uint32_t>::max)()
+        ? (std::numeric_limits<uint32_t>::max)() : static_cast<uint32_t>(avg_len);
+  }
 
   // Bracket padding "[ 1, 2 ]" vs "[1, 2]"
   bool use_bracket_padding = (max_child_complexity >= 1)
       ? current_opts_->nested_bracket_padding : current_opts_->simple_bracket_padding;
-  if (use_bracket_padding && metrics.child_count > 0) {
-    metrics.estimated_inline_len += 2;
+  if (use_bracket_padding && child_idx > 0) {
+    estimated_inline_len += 2;
+  }
+  metrics.estimated_inline_len = estimated_inline_len;
+  if (complexity <= current_opts_->max_inline_complexity) {
+    metrics.flags |= element_metrics::flag_can_inline;
   }
 
-  // Check if can inline
-  metrics.can_inline = metrics.complexity <= current_opts_->max_inline_complexity;
+  nodes_[node_idx] = metrics;
 
   // Check for uniform array (table formatting, or aligned compact multiline).
   bool wants_table_columns =
@@ -170,77 +350,106 @@ inline element_metrics structure_analyzer::analyze_array(const dom::array& arr,
        max_child_complexity <= current_opts_->max_table_row_complexity) ||
       (current_opts_->enable_compact_multiline &&
        max_child_complexity <= current_opts_->max_compact_array_complexity);
-  if (wants_table_columns) {
-    metrics.is_uniform_array = check_array_uniformity(arr, metrics, depth);
+  if (wants_table_columns && child_idx > 0) {
+    if (max_child_complexity == 0) {
+      // Every child is a scalar, so table_columns would be empty and uniformity
+      // is already determined by elem_common and max_child_len.
+      if (elem_common == table_column_type::number ||
+          elem_common == table_column_type::simple) {
+        nodes_[node_idx].flags |= element_metrics::flag_is_uniform_array;
+        nodes_[node_idx].scalar_column_type = elem_common;
+        if (max_child_len < fractured_no_table) {
+          nodes_[node_idx].aux = static_cast<uint32_t>(max_child_len);
+        } else {
+          table_metrics tm;
+          tm.table_row_width = max_child_len;
+          tm.table_row_width_full = max_child_len;
+          nodes_[node_idx].aux = static_cast<uint32_t>(tables_.size());
+          nodes_[node_idx].flags |= element_metrics::flag_has_table;
+          tables_.push_back(std::move(tm));
+        }
+      }
+    } else if (!saw_null && (elem_common == table_column_type::object ||
+                             elem_common == table_column_type::array)) {
+      if (check_array_uniformity(arr, node_idx, depth, elem_common, max_child_len,
+                                 children_inline_sum)) {
+        nodes_[node_idx].flags |= element_metrics::flag_is_uniform_array;
+      }
+    }
   }
-
-  return metrics;
 }
 
-inline element_metrics structure_analyzer::analyze_object(const dom::object& obj,
-                                                           size_t depth) const {
-  element_metrics metrics;
-  metrics.complexity = 1;
-  metrics.estimated_inline_len = 2; // "{}"
-  metrics.child_count = 0;
-
-  size_t max_child_complexity = 0;
-  bool first = true;
-
-  for (dom::key_value_pair field : obj) {
-    if (!first) {
-      metrics.estimated_inline_len += current_opts_->comma_padding ? 2 : 1; // ", " or ","
+inline void structure_analyzer::analyze_object(const dom::object& obj,
+                                               size_t depth,
+                                               size_t node_idx) {
+  size_t count = obj.size();
+  if (simdjson_unlikely(count == internal::JSON_COUNT_MASK)) {
+    count = 0;
+    for (dom::key_value_pair unused : obj) {
+      (void)unused;
+      count++;
     }
-    first = false;
-
-    // Key length: quotes + key + colon (+ space)
-    metrics.estimated_inline_len += estimate_string_length(field.key) +
-                                    (current_opts_->colon_padding ? 2 : 1);
-
-    element_metrics child_metrics = analyze_element(field.value, depth + 1);
-    metrics.estimated_inline_len += child_metrics.estimated_inline_len;
-    max_child_complexity = (std::max)(max_child_complexity, child_metrics.complexity);
-    metrics.child_count++;
-    metrics.children.push_back(std::move(child_metrics));
   }
 
-  metrics.complexity = 1 + max_child_complexity;
+  const size_t first_child = nodes_.size();
+  if (count > 0) {
+    nodes_.resize(first_child + count);
+  }
+
+  size_t estimated_inline_len = 2; // "{}"
+  size_t max_child_complexity = 0;
+  const size_t comma_len = current_opts_->comma_padding ? 2 : 1; // ", " or ","
+  const size_t colon_len = current_opts_->colon_padding ? 2 : 1; // ": " or ":"
+
+  size_t child_idx = 0;
+  for (dom::key_value_pair field : obj) {
+    if (child_idx > 0) {
+      estimated_inline_len += comma_len;
+    }
+
+    // Key length: quotes + key + colon (+ space)
+    estimated_inline_len += estimate_string_length(field.key) + colon_len;
+
+    const size_t child_node = first_child + child_idx;
+    analyze_element(field.value, depth + 1, child_node);
+    const element_metrics& child_metrics = nodes_[child_node];
+    estimated_inline_len += child_metrics.estimated_inline_len;
+    const size_t child_complexity = static_cast<size_t>(child_metrics.complexity);
+    if (child_complexity > max_child_complexity) {
+      max_child_complexity = child_complexity;
+    }
+    child_idx++;
+  }
+
+  const size_t complexity = 1 + max_child_complexity;
+  element_metrics metrics;
+  metrics.complexity = complexity > (std::numeric_limits<uint16_t>::max)()
+      ? (std::numeric_limits<uint16_t>::max)() : static_cast<uint16_t>(complexity);
+  metrics.child_count = static_cast<uint32_t>(child_idx);
+  metrics.first_child = static_cast<uint32_t>(first_child);
 
   // Bracket padding '{ "a": 1 }' vs '{"a": 1}'
   bool use_bracket_padding = (max_child_complexity >= 1)
       ? current_opts_->nested_bracket_padding : current_opts_->simple_bracket_padding;
-  if (use_bracket_padding && metrics.child_count > 0) {
-    metrics.estimated_inline_len += 2;
+  if (use_bracket_padding && child_idx > 0) {
+    estimated_inline_len += 2;
+  }
+  metrics.estimated_inline_len = estimated_inline_len;
+  if (complexity <= current_opts_->max_inline_complexity) {
+    metrics.flags |= element_metrics::flag_can_inline;
   }
 
-  metrics.can_inline = metrics.complexity <= current_opts_->max_inline_complexity;
-
-  return metrics;
+  nodes_[node_idx] = metrics;
 }
 
 inline size_t structure_analyzer::estimate_string_length(std::string_view s) const {
-  size_t len = 2; // quotes
-  for (char c : s) {
-    unsigned char uc = static_cast<unsigned char>(c);
-    if (c == '"' || c == '\\') {
-      len += 2; // \" and \\ are two-character escapes
-    } else if (uc < 0x20) {
-      switch (c) {
-        case '\b': case '\f': case '\n': case '\r': case '\t':
-          len += 2; // two-character escapes: \b \f \n \r \t
-          break;
-        default:
-          len += 6; // \u00XX -- six-character escape for other control chars
-          break;
-      }
-    } else {
-      len += 1;
-    }
-  }
-  return len;
+  return 2 + escape_best::escaped_string_length(s);
 }
 
-inline size_t structure_analyzer::estimate_number_length(double d) const {
+inline size_t structure_analyzer::estimate_number_length(double d, uint32_t& out_cache_offset,
+                                                         bool& out_cached) {
+  out_cache_offset = 0;
+  out_cached = false;
   if (!std::isfinite(d)) {
 #if SIMDJSON_ENABLE_NAN_INF
     if (std::isnan(d)) {
@@ -255,39 +464,42 @@ inline size_t structure_analyzer::estimate_number_length(double d) const {
 #endif
   }
   // Must match base_formatter::number(double), which serializes finite values
-  // with internal::to_chars (shortest round-trip). snprintf("%.17g") over-counts
-  // (e.g. 0.1 becomes "0.10000000000000001", 19 chars, vs the emitted "0.1"),
-  // which misaligns double columns in table formatting the same way escaped
-  // control characters did before #2929.
-  simdjson_indeterminate char buf[simdjson::internal::to_chars_buffer_size];
-  char *end = simdjson::internal::to_chars(buf, buf + sizeof(buf), d);
-  return static_cast<size_t>(end - buf);
-}
-
-inline size_t structure_analyzer::estimate_number_length(int64_t i) const {
-  if (i == 0) return 1;
-  // Handle INT64_MIN specially to avoid overflow when negating
-  if (i == INT64_MIN) return 20; // "-9223372036854775808" is 20 characters
-  size_t len = (i < 0) ? 1 : 0; // negative sign
-  int64_t abs_val = (i < 0) ? -i : i;
-  while (abs_val > 0) {
-    len++;
-    abs_val /= 10;
+  // with internal::to_chars (shortest round-trip). Cache the formatted bytes
+  // directly in double_cache_ so format_scalar can copy them without running
+  // to_chars twice.
+  const size_t offset = double_cache_size_;
+  if (simdjson_unlikely(offset + simdjson::internal::to_chars_buffer_size > double_cache_.size())) {
+    const size_t min_size = offset + simdjson::internal::to_chars_buffer_size;
+    const size_t doubled = double_cache_.empty() ? 4096 : double_cache_.size() * 2;
+    double_cache_.resize(min_size < doubled ? doubled : min_size);
+  }
+  char *start = double_cache_.data() + offset;
+  char *end = simdjson::internal::to_chars(start, start + simdjson::internal::to_chars_buffer_size, d);
+  const size_t len = static_cast<size_t>(end - start);
+  if (simdjson_likely(offset < fractured_no_node32)) {
+    double_cache_size_ = offset + len;
+    out_cache_offset = static_cast<uint32_t>(offset);
+    out_cached = true;
   }
   return len;
 }
 
-inline size_t structure_analyzer::estimate_number_length(uint64_t u) const {
-  if (u == 0) return 1;
-  size_t len = 0;
-  while (u > 0) {
-    len++;
-    u /= 10;
+inline size_t structure_analyzer::estimate_number_length(int64_t i) const noexcept {
+  if (i < 0) {
+    // Unsigned negation handles INT64_MIN without signed overflow.
+    return 1 + estimate_number_length(uint64_t(0) - static_cast<uint64_t>(i));
   }
-  return len;
+  return estimate_number_length(static_cast<uint64_t>(i));
 }
 
-inline table_column_type structure_analyzer::classify_table_value(dom::element_type type) {
+inline size_t structure_analyzer::estimate_number_length(uint64_t u) const noexcept {
+  // Division-free O(1) decimal digit count for all 64-bit unsigned integers.
+  const unsigned bits = static_cast<unsigned>(63 - fractured_leading_zeroes_u64(u | 1ULL));
+  const unsigned approx = (bits * 1233u) >> 12;
+  return static_cast<size_t>(1u + approx + (u >= decimal_pow10_table<>::values[approx + 1] ? 1u : 0u));
+}
+
+inline table_column_type structure_analyzer::classify_table_value(dom::element_type type) noexcept {
   switch (type) {
     case dom::element_type::OBJECT: return table_column_type::object;
     case dom::element_type::ARRAY: return table_column_type::array;
@@ -300,27 +512,278 @@ inline table_column_type structure_analyzer::classify_table_value(dom::element_t
   }
 }
 
-inline void structure_analyzer::classify_and_measure(
-    const std::vector<std::pair<dom::element, const element_metrics*>>& values,
-    table_column_type& common, size_t& max_width) {
-  common = table_column_type::unknown;
-  max_width = 0;
-  for (const auto& v : values) {
-    table_column_type t = classify_table_value(v.first.type());
-    if (t != table_column_type::unknown) {
-      if (common == table_column_type::unknown) common = t;
-      else if (t != common) common = table_column_type::mixed;
+inline void structure_analyzer::init_object_column(table_column& col, std::string_view key) const {
+  const bool colon_pad = current_opts_->colon_padding;
+  col.key.assign(key.data(), key.size());
+  col.has_key = true;
+  const size_t escaped_len = escape_best::escaped_string_length(key);
+  col.key_width = 2 + escaped_len;
+  col.formatted_key.resize(col.key_width + (colon_pad ? 2 : 1));
+  char* dst = &col.formatted_key[0];
+  *dst++ = '"';
+  dst += escape_best::write_string_escaped(key, dst);
+  *dst++ = '"';
+  *dst++ = ':';
+  if (colon_pad) {
+    *dst++ = ' ';
+  }
+}
+
+struct vector_row_source {
+  const std::vector<std::pair<dom::element, size_t>>& vals;
+  template <typename Fn>
+  void for_each(Fn&& cb) const {
+    for (const auto& v : vals) {
+      if (!cb(v.first, v.second)) {
+        break;
+      }
     }
-    if (v.second) {
-      max_width = (std::max)(max_width, v.second->estimated_inline_len);
+  }
+};
+
+struct array_row_source {
+  const dom::array& array_ref;
+  size_t first;
+  size_t count;
+  template <typename Fn>
+  void for_each(Fn&& cb) const {
+    size_t row_idx = 0;
+    for (dom::element elem : array_ref) {
+      const size_t row_node = (row_idx < count) ? (first + row_idx) : fractured_no_node;
+      if (!cb(elem, row_node)) {
+        break;
+      }
+      row_idx++;
+    }
+  }
+};
+
+template <typename RowSource>
+inline void structure_analyzer::build_table_columns_impl(
+    const RowSource& rows,
+    size_t row_count,
+    table_column_type common,
+    std::vector<table_column>& out_columns,
+    table_column_map& out_key_index,
+    bool& out_is_nested,
+    size_t width_limit) const {
+  out_columns.clear();
+  out_key_index.clear();
+  out_is_nested = false;
+
+  const size_t comma_len = current_opts_->comma_padding ? 2 : 1;
+  size_t min_row_width = 2; // "{}" or "[]"
+  bool aborted = false;
+
+  // Pass 1: discover columns, detect duplicate keys, and compute column types
+  // and plain_widths directly without allocating per-column value vectors for
+  // leaf columns.
+  if (common == table_column_type::object) {
+    // Last row (1-based) that filled each column, to detect duplicate keys.
+    std::vector<size_t> column_last_row;
+    size_t row = 0;
+    rows.for_each([&](const dom::element& elem, size_t row_node) -> bool {
+      if (elem.type() != dom::element_type::OBJECT) {
+        return true;
+      }
+      dom::object obj;
+      if (elem.get_object().get(obj) != SUCCESS) {
+        return true;
+      }
+
+      row++;
+      const element_metrics* row_m = (row_node != fractured_no_node) ? &nodes_[row_node] : nullptr;
+      size_t field_idx = 0;
+      for (dom::key_value_pair field : obj) {
+        size_t col_idx = out_columns.size();
+        // Fast path: when rows share key order, match directly without hashing.
+        if (field_idx < out_columns.size() && out_columns[field_idx].key == field.key) {
+          col_idx = field_idx;
+        } else if (!out_key_index.empty()) {
+          col_idx = out_key_index.find(field.key, out_columns);
+        }
+
+        if (col_idx == out_columns.size()) {
+          out_columns.emplace_back();
+          table_column& col = out_columns.back();
+          init_object_column(col, field.key);
+          out_key_index.insert(field.key, col_idx);
+          column_last_row.push_back(0);
+          min_row_width += col.formatted_key.size() + 1 + (col_idx > 0 ? comma_len : 0);
+          if (width_limit != fractured_no_node && min_row_width > width_limit) {
+            aborted = true;
+            return false;
+          }
+        }
+
+        // A row with a duplicate key cannot be laid out as a table: each
+        // column holds one value per row, so the later duplicates would be
+        // lost. Returning no columns also disables the aligned compact
+        // multiline layout for this array, which needs the same columns.
+        if (column_last_row[col_idx] == row) {
+          aborted = true;
+          return false;
+        }
+        column_last_row[col_idx] = row;
+
+        table_column& col = out_columns[col_idx];
+        table_column_type vt = classify_table_value(field.value.type());
+        if (vt != table_column_type::unknown) {
+          if (col.type == table_column_type::unknown) {
+            col.type = vt;
+          } else if (vt != col.type) {
+            col.type = table_column_type::mixed;
+          }
+        }
+        if (row_m && field_idx < row_m->child_count) {
+          col.plain_width = (std::max)(col.plain_width,
+                                       nodes_[static_cast<size_t>(row_m->first_child) + field_idx].estimated_inline_len);
+        }
+        field_idx++;
+      }
+      return true;
+    });
+  } else { // array: columns by position
+    rows.for_each([&](const dom::element& elem, size_t row_node) -> bool {
+      if (elem.type() != dom::element_type::ARRAY) {
+        return true;
+      }
+      dom::array sub_arr;
+      if (elem.get_array().get(sub_arr) != SUCCESS) {
+        return true;
+      }
+
+      const element_metrics* row_m = (row_node != fractured_no_node) ? &nodes_[row_node] : nullptr;
+      size_t idx = 0;
+      for (dom::element item : sub_arr) {
+        if (out_columns.size() <= idx) {
+          out_columns.emplace_back();
+          min_row_width += 1 + (idx > 0 ? comma_len : 0);
+          if (width_limit != fractured_no_node && min_row_width > width_limit) {
+            aborted = true;
+            return false;
+          }
+        }
+        table_column& col = out_columns[idx];
+        table_column_type vt = classify_table_value(item.type());
+        if (vt != table_column_type::unknown) {
+          if (col.type == table_column_type::unknown) {
+            col.type = vt;
+          } else if (vt != col.type) {
+            col.type = table_column_type::mixed;
+          }
+        }
+        if (row_m && idx < row_m->child_count) {
+          col.plain_width = (std::max)(col.plain_width,
+                                       nodes_[static_cast<size_t>(row_m->first_child) + idx].estimated_inline_len);
+        }
+        idx++;
+      }
+      return true;
+    });
+  }
+
+  if (aborted) {
+    out_columns.clear();
+    out_key_index.clear();
+    return;
+  }
+
+  bool has_nested_col = false;
+  for (table_column& col : out_columns) {
+    col.width = col.plain_width;
+    if (col.type == table_column_type::object || col.type == table_column_type::array) {
+      has_nested_col = true;
+    }
+  }
+  out_is_nested = has_nested_col;
+
+  if (!has_nested_col) {
+    return;
+  }
+
+  // Pass 2 (only when nested columns exist): gather values solely for nested columns.
+  std::vector<std::vector<std::pair<dom::element, size_t>>> nested_values(out_columns.size());
+  for (size_t i = 0; i < out_columns.size(); i++) {
+    if (out_columns[i].type == table_column_type::object ||
+        out_columns[i].type == table_column_type::array) {
+      nested_values[i].reserve(row_count);
+    }
+  }
+
+  if (common == table_column_type::object) {
+    rows.for_each([&](const dom::element& elem, size_t row_node) -> bool {
+      if (elem.type() != dom::element_type::OBJECT) {
+        return true;
+      }
+      dom::object obj;
+      if (elem.get_object().get(obj) != SUCCESS) {
+        return true;
+      }
+      const element_metrics* row_m = (row_node != fractured_no_node) ? &nodes_[row_node] : nullptr;
+      size_t field_idx = 0;
+      for (dom::key_value_pair field : obj) {
+        size_t col_idx = (field_idx < out_columns.size() && out_columns[field_idx].key == field.key)
+            ? field_idx : out_key_index.find(field.key, out_columns);
+        if (col_idx < out_columns.size() &&
+            (out_columns[col_idx].type == table_column_type::object ||
+             out_columns[col_idx].type == table_column_type::array)) {
+          const size_t field_node = (row_m && field_idx < row_m->child_count)
+              ? (static_cast<size_t>(row_m->first_child) + field_idx) : fractured_no_node;
+          nested_values[col_idx].emplace_back(field.value, field_node);
+        }
+        field_idx++;
+      }
+      return true;
+    });
+  } else {
+    rows.for_each([&](const dom::element& elem, size_t row_node) -> bool {
+      if (elem.type() != dom::element_type::ARRAY) {
+        return true;
+      }
+      dom::array sub_arr;
+      if (elem.get_array().get(sub_arr) != SUCCESS) {
+        return true;
+      }
+      const element_metrics* row_m = (row_node != fractured_no_node) ? &nodes_[row_node] : nullptr;
+      size_t idx = 0;
+      for (dom::element item : sub_arr) {
+        if (idx < out_columns.size() &&
+            (out_columns[idx].type == table_column_type::object ||
+             out_columns[idx].type == table_column_type::array)) {
+          const size_t item_node = (row_m && idx < row_m->child_count)
+              ? (static_cast<size_t>(row_m->first_child) + idx) : fractured_no_node;
+          nested_values[idx].emplace_back(item, item_node);
+        }
+        idx++;
+      }
+      return true;
+    });
+  }
+
+  for (size_t i = 0; i < out_columns.size(); i++) {
+    if (out_columns[i].type == table_column_type::object ||
+        out_columns[i].type == table_column_type::array) {
+      build_table_columns(nested_values[i], out_columns[i].children,
+                          out_columns[i].child_key_index, out_columns[i].children_nested,
+                          fractured_no_node);
+      if (!out_columns[i].children.empty()) {
+        out_columns[i].width = compute_columns_width(out_columns[i].children,
+                                                     out_columns[i].children_nested);
+      }
     }
   }
 }
 
 inline void structure_analyzer::build_table_columns(
-    const std::vector<std::pair<dom::element, const element_metrics*>>& values,
-    std::vector<table_column>& out_columns) const {
+    const std::vector<std::pair<dom::element, size_t>>& values,
+    std::vector<table_column>& out_columns,
+    table_column_map& out_key_index,
+    bool& out_is_nested,
+    size_t width_limit) const {
   out_columns.clear();
+  out_key_index.clear();
+  out_is_nested = false;
   if (values.empty()) {
     return;
   }
@@ -330,147 +793,105 @@ inline void structure_analyzer::build_table_columns(
     table_column_type t = classify_table_value(v.first.type());
     // Null cannot be projected into object or array columns. Keep these
     // values intact by falling back to ordinary value formatting.
-    if (t == table_column_type::unknown) return;
-    if (common == table_column_type::unknown) common = t;
-    else if (t != common) { common = table_column_type::mixed; break; }
+    if (t == table_column_type::unknown) {
+      return;
+    }
+    if (common == table_column_type::unknown) {
+      common = t;
+    } else if (t != common) {
+      common = table_column_type::mixed;
+      break;
+    }
   }
   if (common != table_column_type::object && common != table_column_type::array) {
     return;
   }
 
-  std::vector<std::vector<std::pair<dom::element, const element_metrics*>>> per_column_values;
-
-  if (common == table_column_type::object) {
-    std::unordered_map<std::string_view, size_t> column_index;
-    // Last row (1-based) that filled each column, to detect duplicate keys.
-    std::vector<size_t> column_last_row;
-    size_t row = 0;
-    for (const auto& v : values) {
-      if (v.first.type() != dom::element_type::OBJECT) continue;
-      dom::object obj;
-      if (v.first.get_object().get(obj) != SUCCESS) continue;
-
-      row++;
-      size_t field_idx = 0;
-      for (dom::key_value_pair field : obj) {
-        auto it = column_index.find(field.key);
-        size_t col_idx;
-        if (it == column_index.end()) {
-          col_idx = out_columns.size();
-          column_index.emplace(field.key, col_idx);
-          out_columns.emplace_back();
-          out_columns.back().key.assign(field.key.data(), field.key.size());
-          out_columns.back().has_key = true;
-          out_columns.back().key_width = estimate_string_length(field.key);
-          per_column_values.emplace_back();
-          column_last_row.push_back(0);
-        } else {
-          col_idx = it->second;
-        }
-        // A row with a duplicate key cannot be laid out as a table: each
-        // column holds one value per row, so the later duplicates would be
-        // lost. Returning no columns also disables the aligned compact
-        // multiline layout for this array, which needs the same columns.
-        if (column_last_row[col_idx] == row) {
-          out_columns.clear();
-          return;
-        }
-        column_last_row[col_idx] = row;
-        const element_metrics* field_metrics = (v.second && field_idx < v.second->children.size())
-            ? &v.second->children[field_idx] : nullptr;
-        per_column_values[col_idx].emplace_back(field.value, field_metrics);
-        field_idx++;
-      }
-    }
-  } else { // array: columns by position
-    for (const auto& v : values) {
-      if (v.first.type() != dom::element_type::ARRAY) continue;
-      dom::array sub_arr;
-      if (v.first.get_array().get(sub_arr) != SUCCESS) continue;
-
-      size_t idx = 0;
-      for (dom::element item : sub_arr) {
-        if (out_columns.size() <= idx) {
-          out_columns.emplace_back();
-          per_column_values.emplace_back();
-        }
-        const element_metrics* item_metrics = (v.second && idx < v.second->children.size())
-            ? &v.second->children[idx] : nullptr;
-        per_column_values[idx].emplace_back(item, item_metrics);
-        idx++;
-      }
-    }
-  }
-
-  for (size_t i = 0; i < out_columns.size(); i++) {
-    table_column_type col_type;
-    size_t max_width;
-    classify_and_measure(per_column_values[i], col_type, max_width);
-    out_columns[i].type = col_type;
-    out_columns[i].plain_width = max_width;
-
-    if (col_type == table_column_type::object || col_type == table_column_type::array) {
-      build_table_columns(per_column_values[i], out_columns[i].children);
-    }
-
-    out_columns[i].width = out_columns[i].children.empty() ? max_width : compute_columns_width(out_columns[i].children);
-  }
+  vector_row_source src{values};
+  build_table_columns_impl(src, values.size(), common, out_columns, out_key_index,
+                           out_is_nested, width_limit);
 }
 
 inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
-                                                        element_metrics& metrics,
-                                                        size_t depth) const {
-  std::vector<std::pair<dom::element, const element_metrics*>> values;
-  values.reserve(metrics.child_count);
+                                                        size_t node_idx,
+                                                        size_t depth,
+                                                        table_column_type common,
+                                                        size_t max_child_len,
+                                                        size_t children_inline_sum) {
+  const size_t row_indent_width = (depth + 1) * current_opts_->indent_spaces;
+  const size_t budget = (row_indent_width + 1 >= current_opts_->max_total_line_length)
+      ? 0 : current_opts_->max_total_line_length - row_indent_width - 1;
+  const size_t row_pack_space = (row_indent_width >= current_opts_->max_total_line_length)
+      ? 0 : current_opts_->max_total_line_length - row_indent_width;
+  const size_t comma_len = current_opts_->comma_padding ? 2 : 1;
 
-  size_t row_idx = 0;
-  for (dom::element elem : arr) {
-    const element_metrics* row_metrics = (row_idx < metrics.children.size()) ? &metrics.children[row_idx] : nullptr;
-    values.emplace_back(elem, row_metrics);
-    row_idx++;
-  }
+  const element_metrics& m = nodes_[node_idx];
+  const size_t first_child = static_cast<size_t>(m.first_child);
+  const size_t child_count = static_cast<size_t>(m.child_count);
+  const bool non_uniform_compact_possible =
+      current_opts_->enable_compact_multiline &&
+      static_cast<size_t>(m.complexity) <= current_opts_->max_compact_array_complexity + 1 &&
+      child_count >= current_opts_->min_compact_array_row_items &&
+      (comma_len + children_inline_sum / child_count) * current_opts_->min_compact_array_row_items <= row_pack_space;
 
-  build_table_columns(values, metrics.table_columns);
-  if (metrics.table_columns.empty()) {
-    // Not uniformly object or array. Check for uniform scalar
-    table_column_type common;
-    size_t max_width;
-    classify_and_measure(values, common, max_width);
-    if (common != table_column_type::number && common != table_column_type::simple) {
+  // If the widest single row already exceeds the line budget (allowing 2 chars
+  // for simple vs nested bracket padding), neither table nor aligned compact
+  // multiline can fit.
+  if (current_opts_->min_compact_array_row_items >= 1 && max_child_len > budget + 2) {
+    if (!non_uniform_compact_possible) {
       return false;
     }
-    metrics.scalar_column_type = common;
-    metrics.table_row_width = max_width;
-    metrics.table_row_width_full = max_width;
-    return true;
+    if (common == table_column_type::array) {
+      // Array rows never have duplicate keys, so the table would always be
+      // non-empty and over budget.
+      table_metrics tm;
+      tm.table_row_width = budget + 1;
+      tm.table_row_width_full = budget + 1;
+      nodes_[node_idx].aux = static_cast<uint32_t>(tables_.size());
+      nodes_[node_idx].flags |= element_metrics::flag_has_table;
+      tables_.push_back(std::move(tm));
+      return true;
+    }
   }
 
-  metrics.table_row_width_full = compute_columns_width(metrics.table_columns);
+  const size_t width_limit =
+      (current_opts_->min_compact_array_row_items >= 1 && !non_uniform_compact_possible)
+          ? budget : fractured_no_node;
 
-  size_t row_indent_width = (depth + 1) * current_opts_->indent_spaces;
-  size_t budget = (row_indent_width + 1 >= current_opts_->max_total_line_length)
-      ? 0 : current_opts_->max_total_line_length - row_indent_width - 1;
-
-  size_t width = metrics.table_row_width_full;
-  while (width > budget && flatten_deepest_columns(metrics.table_columns)) {
-    recompute_column_widths(metrics.table_columns);
-    width = compute_columns_width(metrics.table_columns);
+  table_metrics tm;
+  array_row_source src{arr, first_child, child_count};
+  build_table_columns_impl(src, child_count, common, tm.columns, tm.key_index,
+                           tm.is_nested, width_limit);
+  if (tm.columns.empty()) {
+    return false;
   }
 
-  metrics.table_row_width = width;
+  const size_t full_width = compute_columns_width(tm.columns, tm.is_nested);
+  tm.table_row_width_full = full_width;
+
+  size_t width = full_width;
+  while (width > budget && flatten_deepest_columns(tm.columns)) {
+    recompute_column_widths(tm.columns);
+    width = compute_columns_width(tm.columns, tm.is_nested);
+  }
+
+  tm.table_row_width = width;
+  nodes_[node_idx].aux = static_cast<uint32_t>(tables_.size());
+  nodes_[node_idx].flags |= element_metrics::flag_has_table;
+  tables_.push_back(std::move(tm));
   return true;
 }
 
-inline size_t structure_analyzer::compute_columns_width(const std::vector<table_column>& columns) const {
+inline size_t structure_analyzer::compute_columns_width(const std::vector<table_column>& columns,
+                                                        bool is_nested) const {
   size_t width = 2; // "{}" or "[]"
-  if (table_row_is_nested(columns) ? current_opts_->nested_bracket_padding : current_opts_->simple_bracket_padding) {
+  if (is_nested ? current_opts_->nested_bracket_padding : current_opts_->simple_bracket_padding) {
     width += 2;
   }
 
   for (const table_column& col : columns) {
     if (col.has_key) {
-      width += col.key_width;
-      width += current_opts_->colon_padding ? 2 : 1;
+      width += col.formatted_key.size();
     }
     width += col.width;
   }
@@ -496,9 +917,13 @@ inline bool structure_analyzer::flatten_deepest_columns(std::vector<table_column
 
   bool changed = false;
   for (table_column& col : columns) {
-    if (column_height(col) != max_height || max_height == 0) continue;
+    if (column_height(col) != max_height || max_height == 0) {
+      continue;
+    }
     if (max_height == 1) {
       col.children.clear();
+      col.child_key_index.clear();
+      col.children_nested = false;
       col.width = col.plain_width;
       changed = true;
     } else {
@@ -512,7 +937,7 @@ inline void structure_analyzer::recompute_column_widths(std::vector<table_column
   for (table_column& col : columns) {
     if (!col.children.empty()) {
       recompute_column_widths(col.children);
-      col.width = compute_columns_width(col.children);
+      col.width = compute_columns_width(col.children, col.children_nested);
     }
   }
 }
@@ -521,7 +946,7 @@ inline layout_mode structure_analyzer::decide_layout(const element_metrics& metr
                                                       size_t depth,
                                                       const fractured_json_options& opts,
                                                       bool has_trailing_comma,
-                                                      size_t key_width) {
+                                                      size_t key_width) const {
   if (metrics.child_count == 0) {
     return layout_mode::single_line;
   }
@@ -533,7 +958,7 @@ inline layout_mode structure_analyzer::decide_layout(const element_metrics& metr
   // Check inline feasibility
   size_t reserved_width = depth * opts.indent_spaces + key_width +
                           (has_trailing_comma ? 1 : 0);
-  if (depth_allows_inline_or_compact && metrics.can_inline &&
+  if (depth_allows_inline_or_compact && metrics.can_inline() &&
       metrics.estimated_inline_len + reserved_width <= opts.max_total_line_length) {
     return layout_mode::single_line;
   }
@@ -545,20 +970,16 @@ inline layout_mode structure_analyzer::decide_layout(const element_metrics& metr
   // Check compact multiline
   // for uniform arrays fall back to table if we would have to flatten any formatting
   bool compact_multiline_enabled = opts.enable_compact_multiline &&
-      metrics.complexity <= opts.max_compact_array_complexity + 1 &&
-      metrics.child_count >= opts.min_compact_array_row_items;
+      static_cast<size_t>(metrics.complexity) <= opts.max_compact_array_complexity + 1 &&
+      static_cast<size_t>(metrics.child_count) >= opts.min_compact_array_row_items;
   if (depth_allows_inline_or_compact && compact_multiline_enabled) {
-    bool aligned = metrics.is_uniform_array;
+    bool aligned = metrics.is_uniform_array();
     size_t comma_width = opts.comma_padding ? 2 : 1;
     size_t avg_item_width;
     if (aligned) {
-      avg_item_width = metrics.table_row_width_full + comma_width;
+      avg_item_width = table_row_width_full_of(metrics) + comma_width;
     } else {
-      size_t sum = 0;
-      for (const element_metrics& child : metrics.children) {
-        sum += child.estimated_inline_len;
-      }
-      avg_item_width = comma_width + sum / metrics.child_count;
+      avg_item_width = comma_width + static_cast<size_t>(metrics.aux);
     }
 
     size_t row_pack_space = (row_indent_width >= opts.max_total_line_length)
@@ -570,8 +991,8 @@ inline layout_mode structure_analyzer::decide_layout(const element_metrics& metr
 
   // Check Table mode
   if (depth_allows_table && opts.enable_table_format &&
-      metrics.is_uniform_array &&
-      metrics.table_row_width + 1 + row_indent_width <= opts.max_total_line_length) {
+      metrics.is_uniform_array() &&
+      table_row_width_of(metrics) + 1 + row_indent_width <= opts.max_total_line_length) {
     return layout_mode::table;
   }
 
@@ -601,15 +1022,43 @@ simdjson_inline void fractured_formatter::print_indents(size_t depth) {
   if (current_layout_ == layout_mode::single_line) {
     return; // No indentation in inline mode
   }
-  for (size_t i = 0; i < depth * options_.indent_spaces; i++) {
-    one_char(' ');
-    current_line_length_++;
+  const size_t count = depth * options_.indent_spaces;
+  if (count > 0) {
+    spaces(count);
+    current_line_length_ += count;
   }
 }
 
 simdjson_inline void fractured_formatter::print_space() {
   one_char(' ');
   current_line_length_++;
+}
+
+simdjson_inline void fractured_formatter::spaces(size_t count) {
+  if (count == 0) {
+    return;
+  }
+  if (count <= 16) {
+    char *out = buffer.reserve(16);
+    std::memcpy(out, "                ", 16);
+    buffer.set_end(out + count);
+    return;
+  }
+  buffer.append_n(' ', count);
+}
+
+simdjson_inline void fractured_formatter::reserve(size_t n) {
+  if (n > 0) {
+    (void)buffer.reserve(n);
+  }
+}
+
+simdjson_inline size_t fractured_formatter::size() const noexcept {
+  return buffer.str().size();
+}
+
+simdjson_inline void fractured_formatter::truncate(size_t new_size) noexcept {
+  buffer.set_end(buffer.str().data() + new_size);
 }
 
 inline void fractured_formatter::set_layout_mode(layout_mode mode) {
@@ -639,29 +1088,44 @@ inline const fractured_json_options& fractured_formatter::options() const {
 inline fractured_string_builder::fractured_string_builder(const fractured_json_options& opts)
     : format_(opts), analyzer_{}, options_(opts) {}
 
-inline void fractured_string_builder::append(const dom::element& value) {
-  // Phase 1: Analyze structure (metrics tree is built recursively)
-  element_metrics root_metrics = analyzer_.analyze(value, options_);
+inline void fractured_string_builder::reserve_for_metrics(const element_metrics& metrics) {
+  const size_t est = metrics.estimated_inline_len;
+  const size_t extra = (est >> 2) + 64;
+  if (est <= (~size_t(0)) - extra) {
+    format_.reserve(est + extra);
+  }
+}
 
-  // Phase 2: Format using metrics tree (passed through recursion)
+inline void fractured_string_builder::append(const dom::element& value) {
+  // Phase 1: Analyze structure (metrics arena is built recursively)
+  size_t root_idx = analyzer_.analyze(value, options_);
+  const element_metrics& root_metrics = analyzer_.node_at(root_idx);
+  reserve_for_metrics(root_metrics);
+
+  // Phase 2: Format using metrics arena
   format_element(value, root_metrics, 0);
 }
 
 inline void fractured_string_builder::append(const dom::array& value) {
-  // Analyze the array to get proper metrics with children
-  element_metrics metrics = analyzer_.analyze_array(value, options_);
+  size_t root_idx = analyzer_.analyze_array(value, options_);
+  const element_metrics& metrics = analyzer_.node_at(root_idx);
+  reserve_for_metrics(metrics);
   format_array(value, metrics, 0);
 }
 
 inline void fractured_string_builder::append(const dom::object& value) {
-  // Analyze the object to get proper metrics with children
-  element_metrics metrics = analyzer_.analyze_object(value, options_);
+  size_t root_idx = analyzer_.analyze_object(value, options_);
+  const element_metrics& metrics = analyzer_.node_at(root_idx);
+  reserve_for_metrics(metrics);
   format_object(value, metrics, 0);
 }
 
 simdjson_inline void fractured_string_builder::clear() {
   format_.clear();
   analyzer_.clear();
+  scratch_found_.clear();
+  scratch_values_.clear();
+  scratch_metrics_.clear();
 }
 
 simdjson_inline std::string_view fractured_string_builder::str() const {
@@ -689,7 +1153,7 @@ inline void fractured_string_builder::format_element(const dom::element& elem,
       break;
     }
     default:
-      format_scalar(elem);
+      format_scalar(elem, metrics);
       break;
   }
 }
@@ -699,8 +1163,8 @@ inline void fractured_string_builder::format_array(const dom::array& arr,
                                                     size_t depth,
                                                     bool has_trailing_comma,
                                                     size_t key_width) {
-  layout_mode layout = structure_analyzer::decide_layout(metrics, depth, options_,
-                                                         has_trailing_comma, key_width);
+  layout_mode layout = analyzer_.decide_layout(metrics, depth, options_,
+                                               has_trailing_comma, key_width);
   switch (layout) {
     case layout_mode::single_line:
       format_array_inline(arr, metrics);
@@ -740,7 +1204,7 @@ inline void fractured_string_builder::format_element_inline(const dom::element& 
       break;
     }
     default:
-      format_scalar(elem);
+      format_scalar(elem, metrics);
       break;
   }
 }
@@ -754,6 +1218,9 @@ inline void fractured_string_builder::format_array_inline(const dom::array& arr,
   bool first = true;
   bool empty = true;
   size_t child_idx = 0;
+  const bool pad_brackets = bracket_padding_for(metrics);
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
   for (dom::element elem : arr) {
     empty = false;
     if (!first) {
@@ -761,16 +1228,16 @@ inline void fractured_string_builder::format_array_inline(const dom::array& arr,
       if (options_.comma_padding) {
         format_.print_space();
       }
-    } else if (bracket_padding_for(metrics)) {
+    } else if (pad_brackets) {
       format_.print_space();
     }
     first = false;
-    const element_metrics& child_metrics = child_metrics_at(metrics.children, child_idx);
-    format_element_inline(elem, child_metrics);
+    const size_t child_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    format_element_inline(elem, analyzer_.node_at(child_node));
     child_idx++;
   }
 
-  if (bracket_padding_for(metrics) && !empty) {
+  if (pad_brackets && !empty) {
     format_.print_space();
   }
   format_.end_array();
@@ -779,7 +1246,7 @@ inline void fractured_string_builder::format_array_inline(const dom::array& arr,
 inline void fractured_string_builder::format_array_compact_multiline(const dom::array& arr,
                                                                        const element_metrics& metrics,
                                                                        size_t depth) {
-  if (metrics.is_uniform_array) {
+  if (metrics.is_uniform_array()) {
     format_array_compact_multiline_aligned(arr, metrics, depth);
     return;
   }
@@ -791,10 +1258,13 @@ inline void fractured_string_builder::format_array_compact_multiline(const dom::
   bool first = true;
   bool prev_item_was_expanded = false;
   size_t child_idx = 0;
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
 
   for (dom::element elem : arr) {
-    const element_metrics& child_metrics = child_metrics_at(metrics.children, child_idx);
-    bool is_last = (child_idx + 1 == metrics.child_count);
+    const size_t child_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    const element_metrics& child_metrics = analyzer_.node_at(child_node);
+    bool is_last = (child_idx + 1 == child_count);
 
     if (!first) {
       format_.comma();
@@ -815,7 +1285,7 @@ inline void fractured_string_builder::format_array_compact_multiline(const dom::
     }
     first = false;
 
-    layout_mode item_layout = structure_analyzer::decide_layout(child_metrics, depth + 1, options_, !is_last);
+    layout_mode item_layout = analyzer_.decide_layout(child_metrics, depth + 1, options_, !is_last);
     bool item_fits = item_layout == layout_mode::single_line;
     if (item_fits) {
       {
@@ -838,7 +1308,8 @@ inline void fractured_string_builder::format_array_compact_multiline(const dom::
 
 inline void fractured_string_builder::format_array_compact_multiline_aligned(
     const dom::array& arr, const element_metrics& metrics, size_t depth) {
-  const std::vector<table_column>& columns = metrics.table_columns;
+  const table_metrics* tm = analyzer_.table_for(metrics);
+  const size_t full_row_width = analyzer_.table_row_width_full_of(metrics);
 
   format_.start_array();
   format_.print_newline();
@@ -852,10 +1323,12 @@ inline void fractured_string_builder::format_array_compact_multiline_aligned(
 
   bool first = true;
   size_t child_idx = 0;
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
 
   for (dom::element elem : arr) {
-    bool needs_comma = (child_idx + 1 < metrics.child_count);
-    size_t space_needed = metrics.table_row_width_full + (needs_comma ? comma_width : 0);
+    bool needs_comma = (child_idx + 1 < child_count);
+    size_t space_needed = full_row_width + (needs_comma ? comma_width : 0);
 
     if (!first) {
       if (remaining_line_space < space_needed) {
@@ -868,12 +1341,13 @@ inline void fractured_string_builder::format_array_compact_multiline_aligned(
     }
     first = false;
 
-    const element_metrics& row_metrics = child_metrics_at(metrics.children, child_idx);
-    if (columns.empty()) {
-      format_table_scalar_row(elem, row_metrics, metrics.table_row_width_full,
+    const size_t row_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    const element_metrics& row_metrics = analyzer_.node_at(row_node);
+    if (!tm || tm->columns.empty()) {
+      format_table_scalar_row(elem, row_metrics, full_row_width,
                               metrics.scalar_column_type);
     } else {
-      format_table_row(elem, row_metrics, columns, depth + 1);
+      format_table_row(elem, row_metrics, *tm, depth + 1);
     }
     if (needs_comma) {
       format_.comma();
@@ -889,31 +1363,32 @@ inline void fractured_string_builder::format_array_compact_multiline_aligned(
 
 inline void fractured_string_builder::format_table_row_columns(
     const std::vector<table_column>& columns,
-    const std::vector<bool>& found,
-    const std::vector<dom::element>& values,
-    const std::vector<const element_metrics*>& value_metrics,
+    size_t base,
     size_t depth) {
   const size_t num_columns = columns.size();
   size_t last_present_idx = num_columns;
-  for (size_t i = 0; i < num_columns; i++) {
-    if (found[i]) last_present_idx = i;
+  for (size_t i = num_columns; i > 0; i--) {
+    if (scratch_found_[base + i - 1]) {
+      last_present_idx = i - 1;
+      break;
+    }
   }
 
-  size_t comma_width = options_.comma_padding ? 2 : 1;
+  const size_t comma_width = options_.comma_padding ? 2 : 1;
 
   for (size_t col_idx = 0; col_idx < num_columns; col_idx++) {
     const table_column& column = columns[col_idx];
     const bool is_last_col = (col_idx == num_columns - 1);
 
-    if (found[col_idx]) {
+    if (scratch_found_[base + col_idx]) {
       if (column.has_key) {
-        format_.key(column.key);
-        if (options_.colon_padding) {
-          format_.print_space();
-        }
+        format_.chars(column.formatted_key.data(),
+                      column.formatted_key.data() + column.formatted_key.size());
       }
 
-      bool needs_comma = !is_last_col && (col_idx < last_present_idx);
+      const bool needs_comma = !is_last_col && (col_idx < last_present_idx);
+      const dom::element val = scratch_values_[base + col_idx];
+      const size_t val_node = scratch_metrics_[base + col_idx];
 
       if (!column.children.empty()) {
         // Recurses into this cell's own columns instead of a plain value;
@@ -922,15 +1397,15 @@ inline void fractured_string_builder::format_table_row_columns(
         // no padding needed afterward, unlike the leaf case below.
         if (column.type == table_column_type::object) {
           dom::object sub_obj;
-          if (values[col_idx].get_object().get(sub_obj) == SUCCESS) {
-            const element_metrics& sub_metrics = child_metrics_at(value_metrics[col_idx]);
-            format_table_object_row(sub_obj, sub_metrics, column.children, depth);
+          if (val.get_object().get(sub_obj) == SUCCESS) {
+            format_table_object_row(sub_obj, analyzer_.node_at(val_node), column.children,
+                                    column.child_key_index, column.children_nested, depth);
           }
         } else {
           dom::array sub_arr;
-          if (values[col_idx].get_array().get(sub_arr) == SUCCESS) {
-            const element_metrics& sub_metrics = child_metrics_at(value_metrics[col_idx]);
-            format_table_array_row(sub_arr, sub_metrics, column.children, depth);
+          if (val.get_array().get(sub_arr) == SUCCESS) {
+            format_table_array_row(sub_arr, analyzer_.node_at(val_node), column.children,
+                                   column.children_nested, depth);
           }
         }
         // value is already padded
@@ -941,93 +1416,200 @@ inline void fractured_string_builder::format_table_row_columns(
           }
         }
       } else {
-        const element_metrics& vm = child_metrics_at(value_metrics[col_idx]);
-        format_table_leaf_value(values[col_idx], vm, column.width, column.type, needs_comma,
-                                 /*add_comma_space=*/true);
+        format_table_leaf_value(val, analyzer_.node_at(val_node), column.width, column.type,
+                                needs_comma, /*add_comma_space=*/true);
       }
 
       if (!is_last_col && !needs_comma) {
         // Found, but no more real values follow: blank space where a comma would go.
-        for (size_t i = 0; i < comma_width; i++) {
-          format_.one_char(' ');
-        }
+        format_.spaces(comma_width);
       }
     } else {
       size_t slot_width = column.width;
       if (column.has_key) {
-        slot_width += column.key_width + (options_.colon_padding ? 2 : 1);
+        slot_width += column.formatted_key.size();
       }
-      for (size_t i = 0; i < slot_width; i++) {
-        format_.one_char(' ');
-      }
-
       if (!is_last_col) {
-        for (size_t i = 0; i < comma_width; i++) {
-          format_.one_char(' ');
-        }
+        slot_width += comma_width;
       }
+      format_.spaces(slot_width);
     }
   }
 }
 
 inline void fractured_string_builder::format_table_object_row(
     const dom::object& obj, const element_metrics& row_metrics,
-    const std::vector<table_column>& columns, size_t depth) {
+    const std::vector<table_column>& columns,
+    const table_column_map& key_index,
+    bool nested, size_t depth) {
   const size_t num_columns = columns.size();
-  std::vector<bool> found(num_columns, false);
-  std::vector<dom::element> values(num_columns);
-  std::vector<const element_metrics*> value_metrics(num_columns, nullptr);
+  const bool pad = nested ? options_.nested_bracket_padding : options_.simple_bracket_padding;
 
-  for (size_t col_idx = 0; col_idx < num_columns; col_idx++) {
-    size_t field_idx = 0;
-    for (dom::key_value_pair field : obj) {
-      if (field.key == columns[col_idx].key) {
-        found[col_idx] = true;
-        values[col_idx] = field.value;
-        value_metrics[col_idx] = (field_idx < row_metrics.children.size())
-            ? &row_metrics.children[field_idx] : nullptr;
-        break;
-      }
-      field_idx++;
-    }
-  }
-
-  bool nested = table_row_is_nested(columns);
   format_.start_object();
-  if (nested ? options_.nested_bracket_padding : options_.simple_bracket_padding) {
+  if (pad) {
     format_.print_space();
   }
-  format_table_row_columns(columns, found, values, value_metrics, depth);
-  if (nested ? options_.nested_bracket_padding : options_.simple_bracket_padding) {
+
+  // Zero-scratch fast path when the row has all columns in canonical order.
+  if (row_metrics.child_count == num_columns) {
+    const size_t saved_size = format_.size();
+    const size_t first_child = static_cast<size_t>(row_metrics.first_child);
+    size_t col_idx = 0;
+    bool in_order = true;
+    for (dom::key_value_pair field : obj) {
+      const table_column& column = columns[col_idx];
+      if (simdjson_unlikely(field.key != column.key)) {
+        in_order = false;
+        break;
+      }
+      format_.chars(column.formatted_key.data(),
+                    column.formatted_key.data() + column.formatted_key.size());
+      const bool needs_comma = (col_idx + 1 < num_columns);
+      const element_metrics& vm = analyzer_.node_at(first_child + col_idx);
+      if (!column.children.empty()) {
+        if (column.type == table_column_type::object) {
+          dom::object sub_obj;
+          if (field.value.get_object().get(sub_obj) == SUCCESS) {
+            format_table_object_row(sub_obj, vm, column.children,
+                                    column.child_key_index, column.children_nested, depth);
+          }
+        } else {
+          dom::array sub_arr;
+          if (field.value.get_array().get(sub_arr) == SUCCESS) {
+            format_table_array_row(sub_arr, vm, column.children,
+                                   column.children_nested, depth);
+          }
+        }
+        if (needs_comma) {
+          format_.comma();
+          if (options_.comma_padding) {
+            format_.print_space();
+          }
+        }
+      } else {
+        format_table_leaf_value(field.value, vm, column.width, column.type,
+                                needs_comma, /*add_comma_space=*/true);
+      }
+      col_idx++;
+    }
+    if (in_order && col_idx == num_columns) {
+      if (pad) {
+        format_.print_space();
+      }
+      format_.end_object();
+      return;
+    }
+    format_.truncate(saved_size);
+  }
+
+  // General path for sparse or out-of-order rows: single O(C) pass using
+  // positional fast path + flat hash lookup.
+  const size_t base = scratch_found_.size();
+  scratch_found_.resize(base + num_columns, 0);
+  scratch_values_.resize(base + num_columns);
+  scratch_metrics_.resize(base + num_columns, fractured_no_node);
+
+  const size_t first_child = static_cast<size_t>(row_metrics.first_child);
+  const size_t child_count = static_cast<size_t>(row_metrics.child_count);
+  size_t field_idx = 0;
+  for (dom::key_value_pair field : obj) {
+    size_t col_idx;
+    if (field_idx < num_columns && columns[field_idx].key == field.key) {
+      col_idx = field_idx;
+    } else {
+      col_idx = key_index.find(field.key, columns);
+    }
+    if (col_idx < num_columns && !scratch_found_[base + col_idx]) {
+      scratch_found_[base + col_idx] = 1;
+      scratch_values_[base + col_idx] = field.value;
+      scratch_metrics_[base + col_idx] = (field_idx < child_count)
+          ? (first_child + field_idx) : fractured_no_node;
+    }
+    field_idx++;
+  }
+
+  format_table_row_columns(columns, base, depth);
+  if (pad) {
     format_.print_space();
   }
   format_.end_object();
+
+  scratch_found_.resize(base);
+  scratch_values_.resize(base);
+  scratch_metrics_.resize(base);
 }
 
 inline void fractured_string_builder::format_table_array_row(
     const dom::array& arr, const element_metrics& row_metrics,
-    const std::vector<table_column>& columns, size_t depth) {
+    const std::vector<table_column>& columns,
+    bool nested, size_t depth) {
+  // Array rows are always positional (column i corresponds to element i), so
+  // stream them directly without scratch buffers.
   const size_t num_columns = columns.size();
-  std::vector<bool> found(num_columns, false);
-  std::vector<dom::element> values(num_columns);
-  std::vector<const element_metrics*> value_metrics(num_columns, nullptr);
+  const size_t first_child = static_cast<size_t>(row_metrics.first_child);
+  const size_t child_count = static_cast<size_t>(row_metrics.child_count);
+  const size_t present_count = (std::min)(child_count, num_columns);
+  const size_t comma_width = options_.comma_padding ? 2 : 1;
+  const bool pad = nested ? options_.nested_bracket_padding : options_.simple_bracket_padding;
 
-  size_t idx = 0;
-  for (dom::element item : arr) {
-    if (idx >= num_columns) break;
-    found[idx] = true;
-    values[idx] = item;
-    value_metrics[idx] = (idx < row_metrics.children.size()) ? &row_metrics.children[idx] : nullptr;
-    idx++;
-  }
-
-  bool nested = table_row_is_nested(columns);
   format_.start_array();
-  if (nested ? options_.nested_bracket_padding : options_.simple_bracket_padding) {
+  if (pad) {
     format_.print_space();
   }
-  format_table_row_columns(columns, found, values, value_metrics, depth);
-  if (nested ? options_.nested_bracket_padding : options_.simple_bracket_padding) {
+
+  size_t col_idx = 0;
+  for (dom::element item : arr) {
+    if (col_idx >= num_columns) {
+      break;
+    }
+    const table_column& column = columns[col_idx];
+    const bool is_last_col = (col_idx == num_columns - 1);
+    const bool needs_comma = !is_last_col && (col_idx + 1 < present_count);
+    const size_t item_node = (col_idx < child_count) ? (first_child + col_idx) : fractured_no_node;
+    const element_metrics& vm = analyzer_.node_at(item_node);
+
+    if (!column.children.empty()) {
+      if (column.type == table_column_type::object) {
+        dom::object sub_obj;
+        if (item.get_object().get(sub_obj) == SUCCESS) {
+          format_table_object_row(sub_obj, vm, column.children,
+                                  column.child_key_index, column.children_nested, depth);
+        }
+      } else {
+        dom::array sub_arr;
+        if (item.get_array().get(sub_arr) == SUCCESS) {
+          format_table_array_row(sub_arr, vm, column.children,
+                                 column.children_nested, depth);
+        }
+      }
+      if (needs_comma) {
+        format_.comma();
+        if (options_.comma_padding) {
+          format_.print_space();
+        }
+      }
+    } else {
+      format_table_leaf_value(item, vm, column.width, column.type,
+                              needs_comma, /*add_comma_space=*/true);
+    }
+
+    if (!is_last_col && !needs_comma) {
+      format_.spaces(comma_width);
+    }
+    col_idx++;
+  }
+
+  // Blank-pad any trailing missing columns in shorter array rows.
+  for (; col_idx < num_columns; col_idx++) {
+    const bool is_last_col = (col_idx == num_columns - 1);
+    size_t slot_width = columns[col_idx].width;
+    if (!is_last_col) {
+      slot_width += comma_width;
+    }
+    format_.spaces(slot_width);
+  }
+
+  if (pad) {
     format_.print_space();
   }
   format_.end_array();
@@ -1035,16 +1617,16 @@ inline void fractured_string_builder::format_table_array_row(
 
 inline void fractured_string_builder::format_table_row(
     const dom::element& elem, const element_metrics& row_metrics,
-    const std::vector<table_column>& columns, size_t depth) {
+    const table_metrics& tm, size_t depth) {
   if (elem.type() == dom::element_type::ARRAY) {
     dom::array arr;
     if (elem.get_array().get(arr) == SUCCESS) {
-      format_table_array_row(arr, row_metrics, columns, depth);
+      format_table_array_row(arr, row_metrics, tm.columns, tm.is_nested, depth);
     }
   } else {
     dom::object obj;
     if (elem.get_object().get(obj) == SUCCESS) {
-      format_table_object_row(obj, row_metrics, columns, depth);
+      format_table_object_row(obj, row_metrics, tm.columns, tm.key_index, tm.is_nested, depth);
     }
   }
 }
@@ -1079,19 +1661,19 @@ inline void fractured_string_builder::format_table_leaf_value(
     right_pad = (width > value_len) ? width - value_len : 0;
   }
 
-  for (size_t i = 0; i < left_pad; i++) {
-    format_.one_char(' ');
-  }
+  format_.spaces(left_pad);
 
   // The cell shares its line with the rest of the row.
-  format_element_inline(elem, vm);
+  if (column_type == table_column_type::number || column_type == table_column_type::simple) {
+    format_scalar(elem, vm);
+  } else {
+    format_element_inline(elem, vm);
+  }
 
   if (comma_before_pad) {
     format_.comma();
   }
-  for (size_t i = 0; i < right_pad; i++) {
-    format_.one_char(' ');
-  }
+  format_.spaces(right_pad);
   if (comma_after_pad) {
     format_.comma();
   }
@@ -1110,17 +1692,20 @@ inline void fractured_string_builder::format_table_scalar_row(
 inline void fractured_string_builder::format_array_as_table(const dom::array& arr,
                                                              const element_metrics& metrics,
                                                              size_t depth) {
-  if (!metrics.is_uniform_array) {
+  if (!metrics.is_uniform_array()) {
     format_array_expanded(arr, metrics, depth);
     return;
   }
-  const std::vector<table_column>& columns = metrics.table_columns;
+  const table_metrics* tm = analyzer_.table_for(metrics);
+  const size_t row_width = analyzer_.table_row_width_of(metrics);
 
   format_.start_array();
   format_.print_newline();
 
   bool first_row = true;
   size_t child_idx = 0;
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
   for (dom::element elem : arr) {
     if (!first_row) {
       format_.comma();
@@ -1130,12 +1715,13 @@ inline void fractured_string_builder::format_array_as_table(const dom::array& ar
 
     format_.print_indents(depth + 1);
 
-    const element_metrics& row_metrics = child_metrics_at(metrics.children, child_idx);
-    if (columns.empty()) {
-      format_table_scalar_row(elem, row_metrics, metrics.table_row_width,
+    const size_t row_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    const element_metrics& row_metrics = analyzer_.node_at(row_node);
+    if (!tm || tm->columns.empty()) {
+      format_table_scalar_row(elem, row_metrics, row_width,
                               metrics.scalar_column_type);
     } else {
-      format_table_row(elem, row_metrics, columns, depth + 1);
+      format_table_row(elem, row_metrics, *tm, depth + 1);
     }
     child_idx++;
   }
@@ -1153,6 +1739,8 @@ inline void fractured_string_builder::format_array_expanded(const dom::array& ar
   bool empty = true;
   bool first = true;
   size_t child_idx = 0;
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
 
   for (dom::element elem : arr) {
     empty = false;
@@ -1163,8 +1751,9 @@ inline void fractured_string_builder::format_array_expanded(const dom::array& ar
 
     format_.print_newline();
     format_.print_indents(depth + 1);
-    const element_metrics& child_metrics = child_metrics_at(metrics.children, child_idx);
-    bool is_last = (child_idx + 1 == metrics.child_count);
+    const size_t child_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    const element_metrics& child_metrics = analyzer_.node_at(child_node);
+    bool is_last = (child_idx + 1 == child_count);
     format_element(elem, child_metrics, depth + 1, !is_last);
     child_idx++;
   }
@@ -1181,8 +1770,8 @@ inline void fractured_string_builder::format_object(const dom::object& obj,
                                                      size_t depth,
                                                      bool has_trailing_comma,
                                                      size_t key_width) {
-  layout_mode layout = structure_analyzer::decide_layout(metrics, depth, options_,
-                                                         has_trailing_comma, key_width);
+  layout_mode layout = analyzer_.decide_layout(metrics, depth, options_,
+                                               has_trailing_comma, key_width);
   if (layout == layout_mode::single_line) {
     format_object_inline(obj, metrics);
   } else {
@@ -1199,6 +1788,9 @@ inline void fractured_string_builder::format_object_inline(const dom::object& ob
   bool empty = true;
   bool first = true;
   size_t child_idx = 0;
+  const bool pad_brackets = bracket_padding_for(metrics);
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
 
   for (dom::key_value_pair field : obj) {
     empty = false;
@@ -1207,7 +1799,7 @@ inline void fractured_string_builder::format_object_inline(const dom::object& ob
       if (options_.comma_padding) {
         format_.print_space();
       }
-    } else if (bracket_padding_for(metrics)) {
+    } else if (pad_brackets) {
       format_.print_space();
     }
     first = false;
@@ -1216,12 +1808,12 @@ inline void fractured_string_builder::format_object_inline(const dom::object& ob
     if (options_.colon_padding) {
       format_.print_space();
     }
-    const element_metrics& child_metrics = child_metrics_at(metrics.children, child_idx);
-    format_element_inline(field.value, child_metrics);
+    const size_t child_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    format_element_inline(field.value, analyzer_.node_at(child_node));
     child_idx++;
   }
 
-  if (bracket_padding_for(metrics) && !empty) {
+  if (pad_brackets && !empty) {
     format_.print_space();
   }
   format_.end_object();
@@ -1235,6 +1827,8 @@ inline void fractured_string_builder::format_object_expanded(const dom::object& 
   bool empty = true;
   bool first = true;
   size_t child_idx = 0;
+  const size_t first_child = static_cast<size_t>(metrics.first_child);
+  const size_t child_count = static_cast<size_t>(metrics.child_count);
 
   for (dom::key_value_pair field : obj) {
     empty = false;
@@ -1245,15 +1839,16 @@ inline void fractured_string_builder::format_object_expanded(const dom::object& 
 
     format_.print_newline();
     format_.print_indents(depth + 1);
+    const size_t before_key = format_.size();
     format_.key(field.key);
     if (options_.colon_padding) {
       format_.print_space();
     }
-    const element_metrics& child_metrics = child_metrics_at(metrics.children, child_idx);
-    bool is_last = (child_idx + 1 == metrics.child_count);
     // An inline value shares its line with the key, the colon and its padding.
-    size_t key_width = analyzer_.estimate_string_length(field.key) + 1 +
-                       (options_.colon_padding ? 1 : 0);
+    const size_t key_width = format_.size() - before_key;
+    const size_t child_node = (child_idx < child_count) ? (first_child + child_idx) : fractured_no_node;
+    const element_metrics& child_metrics = analyzer_.node_at(child_node);
+    bool is_last = (child_idx + 1 == child_count);
     format_element(field.value, child_metrics, depth + 1, !is_last, key_width);
     child_idx++;
   }
@@ -1265,7 +1860,8 @@ inline void fractured_string_builder::format_object_expanded(const dom::object& 
   format_.end_object();
 }
 
-inline void fractured_string_builder::format_scalar(const dom::element& elem) {
+inline void fractured_string_builder::format_scalar(const dom::element& elem,
+                                                     const element_metrics& metrics) {
   switch (elem.type()) {
     case dom::element_type::STRING: {
       std::string_view str;
@@ -1289,9 +1885,14 @@ inline void fractured_string_builder::format_scalar(const dom::element& elem) {
       break;
     }
     case dom::element_type::DOUBLE: {
-      double val;
-      if (elem.get_double().get(val) == SUCCESS) {
-        format_.number(val);
+      std::string_view cached = analyzer_.cached_double(metrics);
+      if (!cached.empty()) {
+        format_.chars(cached.data(), cached.data() + cached.size());
+      } else {
+        double val;
+        if (elem.get_double().get(val) == SUCCESS) {
+          format_.number(val);
+        }
       }
       break;
     }
