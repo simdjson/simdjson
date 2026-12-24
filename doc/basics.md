@@ -1636,6 +1636,11 @@ the library looks at a simple structure like `Car` and
 maps it to parsing code. We call the default constructor,
 and then assign values to the public members.
 
+Public base classes participate as well: their public members are read before
+the derived members, in base-clause order and depth first. Non-public bases are
+ignored. A base type repeated in the hierarchy (a diamond) is rejected at
+compile time when it contributes duplicate JSON keys.
+
 
 If a key is missing in the JSON document, an error is generated (`NO_SUCH_FIELD`),
 except if the attribute is of a type like `std::optional` (`simdjson::concepts::optional_type`).
@@ -1794,7 +1799,7 @@ Annotations on structures:
 
 | Annotation | serde equivalent | Effect |
 |---|---|---|
-| `[[= simdjson::rename_all<simdjson::case_style::camel_case>]]` | `rename_all` | rename every member |
+| `[[= simdjson::rename_all<simdjson::case_style::camel_case>]]` | `rename_all` | rename every declared member |
 | `[[= simdjson::default_value]]` | `default` | no missing key is an error |
 | `[[= simdjson::deny_unknown_fields]]` | `deny_unknown_fields` | an unknown key is an error (`UNKNOWN_FIELD`) |
 | `[[= simdjson::transparent]]` | `transparent` | (de)serialize as the single member |
@@ -1812,8 +1817,9 @@ struct RenamedFields {
 // {"first_name":"Alice","last_name":"Smith","age":30}
 ```
 
-The `rename_all` annotation applies a naming convention to all members of a structure
-(or all enumerators of an enumeration). The C++ identifier is split into words at
+The `rename_all` annotation applies a naming convention to the members declared by a
+structure (inherited members keep the naming of their base). It also applies to all
+enumerators of an enumeration. The C++ identifier is split into words at
 underscores and at case changes (`user_id`, `userId` and `UserId` all have the words
 `user` and `id`), and the words are joined according to the convention:
 `lowercase` (`userid`), `uppercase` (`USERID`), `pascal_case` (`UserId`),
@@ -1842,7 +1848,8 @@ With `alias`, deserialization accepts other keys in addition to the regular
 key (serialization always uses the regular key). When the JSON object contains
 more than one of the names of a member, which one is used is unspecified.
 Two members of a structure cannot accept the same key (through `rename`, `alias`,
-`rename_all` or `flatten`): this is a compile-time error.
+`rename_all` or `flatten`, including members inherited from public bases): this is
+a compile-time error.
 
 ```cpp
 struct Profile {
@@ -1902,11 +1909,15 @@ struct Settings {
   [[= simdjson::default_from<[] { return std::string("guest"); }>]] std::string user;
 };
 
-struct [[= simdjson::default_value]] Options { // every member is optional
+struct [[= simdjson::default_value]] Options { // every declared member is optional
   bool verbose = false;
   int level = 1;
 };
 ```
+
+A structure-level `default_value` applies to the members the structure declares,
+not to inherited members: put `default_value` on the base class to default its
+members.
 
 ##### Rejecting unknown fields
 
@@ -1929,6 +1940,7 @@ struct [[= simdjson::deny_unknown_fields]] Point {
 
 A structure annotated with `transparent` has exactly one data member (not counting
 `skip` members) and is (de)serialized as that member. It is useful for strong types.
+It cannot have base classes.
 
 ```cpp
 struct [[= simdjson::transparent]] UserId { int64_t value; };

@@ -183,4 +183,29 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure serialized")
+  # A derived member that hides a base member emits the same JSON key twice.
+  add_dual_compile_test(reflection_inherited_duplicate_key)
+  set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure emit the same JSON key")
+  # extract_from rejects the same duplicate independently of to_json.
+  add_dual_compile_test(reflection_inherited_duplicate_key_extract)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_extract_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure emit the same JSON key")
+  # A requested flatten member includes non-public keys in the extract_from check.
+  add_dual_compile_test(reflection_extract_flatten_private_duplicate)
+  set_property(TEST reflection_extract_flatten_private_duplicate_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_extract_flatten_private_duplicate_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure emit the same JSON key")
+  # Two public bases that accept the same JSON key collide during deserialization.
+  add_dual_compile_test(reflection_inherited_duplicate_key_deserialize)
+  set_property(TEST reflection_inherited_duplicate_key_deserialize_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST reflection_inherited_duplicate_key_deserialize_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "two members of this structure accept the same JSON key")
+  # A transparent structure cannot have base classes.
+  add_dual_compile_test(annotation_transparent_base)
+  set_property(TEST annotation_transparent_base_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST annotation_transparent_base_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "transparent requires a structure without base classes|transparent_requires_no_base_classes")
 endif()
