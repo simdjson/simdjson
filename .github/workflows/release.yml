@@ -35,6 +35,17 @@ jobs:
     outputs:
       sha: ${{ steps.gate.outputs.sha }}
     steps:
+      - name: Only admins may release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.triggering_actor }}
+        run: |
+          role=$(gh api "repos/$GITHUB_REPOSITORY/collaborators/$ACTOR/permission" --jq .permission)
+          if [ "$role" != "admin" ]; then
+            echo "::error::Only repository admins may release ($ACTOR has '$role' access)."
+            exit 1
+          fi
+
       - name: Require every CI check on master to have passed
         id: gate
         env:
@@ -70,10 +81,14 @@ jobs:
   release-publish:
     needs: release-ci-gate
     runs-on: ubuntu-latest
+    # Holds RELEASE_DEPLOY_KEY and accepts only the default branch. The key is what
+    # lets this workflow push to the protected branch and create the tag.
+    environment: release
     steps:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.release-ci-gate.outputs.sha }}
+          ssh-key: ${{ secrets.RELEASE_DEPLOY_KEY }}
           fetch-depth: 0
 
       - name: Compute new version
