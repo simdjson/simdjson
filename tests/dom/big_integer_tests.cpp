@@ -125,6 +125,31 @@ namespace big_integer_tests {
     TEST_SUCCEED();
   }
 
+  // A number that is the whole document is parsed from a copy, with a tape position of its own. The last element of
+  // the tape and the index of its end in the first one show whether the position came back.
+  bool tape_ends_after_root_number() {
+    TEST_START();
+    struct { const char *json; size_t last; } cases[] = {
+      {"42", 3}, {"-1.25", 3}, {"18446744073709551615", 3}, {"18446744073709551616", 2}
+    };
+    const uint64_t root_tag = uint64_t('r') << 56;
+    dom::parser parser;
+    parser.number_as_string(true);
+    dom::document doc;
+    for (const auto &c : cases) {
+      const std::string json(c.json);
+      ASSERT_SUCCESS(parser.parse_into_document(doc, padded_string(json)));
+      ASSERT_EQUAL(doc.tape[0], root_tag | (c.last + 1));
+      ASSERT_EQUAL(doc.tape[c.last], root_tag);
+      // A vector of the exact size, so that the sanitizers find a read past the end.
+      const std::vector<uint8_t> unpadded(json.begin(), json.end());
+      ASSERT_SUCCESS(parser.parse_into_document_unpadded(doc, unpadded.data(), unpadded.size()));
+      ASSERT_EQUAL(doc.tape[0], root_tag | (c.last + 1));
+      ASSERT_EQUAL(doc.tape[c.last], root_tag);
+    }
+    TEST_SUCCEED();
+  }
+
   bool serialization_preserves_digits() {
     TEST_START();
     dom::parser parser;
@@ -262,6 +287,7 @@ namespace big_integer_tests {
            positive_20_digit_overflow() &&
            big_integer_in_array() &&
            unpadded_big_integer_as_document() &&
+           tape_ends_after_root_number() &&
            serialization_preserves_digits() &&
            normal_numbers_unaffected() &&
            type_checks() &&
