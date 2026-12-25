@@ -55,6 +55,13 @@ inline error_code document::allocate(size_t capacity, const buffer_allocator *al
     return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
   }
   size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 5, 64);
+  // The default allocator uses new[]. GCC throws bad_array_new_length when the
+  // byte size exceeds PTRDIFF_MAX, and that exception cannot leave this
+  // noexcept function. On 32-bit, 268435456 tape words are one byte past that
+  // limit.
+  if (tape_capacity > size_t(PTRDIFF_MAX) / sizeof(uint64_t)) {
+    return CAPACITY;
+  }
   // a document with only zero-length strings... could have capacity/3 string
   // and we would need capacity/3 * 5 bytes on the string buffer
   if(5 * (capacity / 3) + SIMDJSON_PADDING < SIMDJSON_PADDING) {

@@ -229,7 +229,11 @@ namespace document_tests {
   // and must not record a capacity for a zero-length tape.
   bool tape_roundup_overflow_is_rejected() {
     if (sizeof(size_t) != 4) { return true; }
-    const size_t capacities[] = {size_t(0xffffffbc), size_t(0xffffffbd), size_t(0xffffffbe)};
+    const size_t capacities[] = {
+      size_t(0xffffffbc), size_t(0xffffffbd), size_t(0xffffffbe),
+      // These round to 268435456 tape words, one byte past PTRDIFF_MAX.
+      size_t(0x0fffffbc), size_t(0x0fffffbd)
+    };
     for (size_t capacity : capacities) {
       simdjson::dom::document doc;
       ASSERT_ERROR(doc.allocate(capacity), simdjson::CAPACITY);
