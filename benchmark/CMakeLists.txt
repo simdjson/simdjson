@@ -68,6 +68,16 @@ if (TARGET benchmark::benchmark)
       if(TARGET boostjson)
         target_link_libraries(bench_ondemand PRIVATE boostjson)
       endif()
+      if(SIMDJSON_COMPETITION AND "cxx_std_23" IN_LIST CMAKE_CXX_COMPILE_FEATURES AND NOT CMAKE_VERSION VERSION_LESS 3.28)
+        CPMAddPackage(
+          NAME jsonifier
+          URL https://github.com/nihilai-collective/jsonifier/archive/1e2a8f529cc5362afa7e086ca292b177a8f00da4.zip
+          EXCLUDE_FROM_ALL YES
+        )
+        target_compile_definitions(Jsonifier INTERFACE SIMDJSON_COMPETITION_JSONIFIER)
+        target_link_libraries(bench_ondemand PRIVATE Jsonifier)
+        target_compile_features(bench_ondemand PRIVATE cxx_std_23)
+      endif()
     endif()
   endif()
 endif()
