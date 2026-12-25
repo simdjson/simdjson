@@ -262,10 +262,52 @@ bool trailing_whitespace_as_padding() {
   TEST_SUCCEED();
 }
 
+// Stage 1 appends two indexes equal to len. If an incomplete document still has
+// open arrays or objects and the first padding byte is ']' or '}', stage 2
+// closes two more containers from that byte and writes the final root word
+// before it reports TAPE_ERROR. Those writes must stay inside the tape.
+// Lengths such as 61 and 125 make capacity + 3 round up to a multiple of 64,
+// so a short reservation is visible under a sanitizer.
+bool parse_incomplete_with_padding(const std::string &json, char pad) {
+  const size_t len = json.size();
+  std::string buf = json;
+  buf.append(SIMDJSON_PADDING, pad);
+  dom::parser parser;
+  ASSERT_SUCCESS(parser.allocate(len));
+  dom::element element;
+  ASSERT_ERROR(parser.parse(buf.data(), len, false), TAPE_ERROR);
+
+  // parse_into_document uses the same tape allocation.
+  dom::document doc;
+  ASSERT_SUCCESS(doc.allocate(len));
+  ASSERT_ERROR(parser.parse_into_document(doc, buf.data(), len, false), TAPE_ERROR);
+
+  // A reused parser must keep the same bound.
+  ASSERT_ERROR(parser.parse(buf.data(), len, false), TAPE_ERROR);
+  return true;
+}
+
+bool incomplete_document_padding_tape() {
+  TEST_START();
+  for (int k = 1; k < 200; k++) {
+    std::string arrays = "[[[1";
+    for (int i = 1; i < k; i++) { arrays += ",1"; }
+    arrays += "]";
+    if (!parse_incomplete_with_padding(arrays, ']')) { return false; }
+
+    std::string objects = "{\"a\":{\"a\":1";
+    for (int i = 1; i < k; i++) { objects += ",\"a\":1"; }
+    objects += "}";
+    if (!parse_incomplete_with_padding(objects, '}')) { return false; }
+  }
+  TEST_SUCCEED();
+}
+
 bool run() {
   return valid_documents() &&
          invalid_documents() &&
-         trailing_whitespace_as_padding();
+         trailing_whitespace_as_padding() &&
+         incomplete_document_padding_tape();
 }
 } // namespace padding_contents_tests
 
