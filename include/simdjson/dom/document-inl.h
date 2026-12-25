@@ -48,7 +48,10 @@ inline error_code document::allocate(size_t capacity, const buffer_allocator *al
   // buf[len] is ']' or '}', stage 2 can read that padding byte twice, write two
   // extra closing words and the final root word, and then report the error.
   // The worst case is capacity + 5 tape words.
-  if(capacity + 5 < capacity) {
+  // SIMDJSON_ROUNDUP_N then adds 63 before masking. Both additions must fit in
+  // size_t. Otherwise a 32-bit capacity such as 0xffffffbc rounds to zero tape
+  // words, allocate can succeed, and a later parse writes past the tape.
+  if (capacity > SIZE_MAX - 5 - 63) {
     return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
   }
   size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 5, 64);
