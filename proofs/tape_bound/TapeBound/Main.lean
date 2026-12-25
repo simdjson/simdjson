@@ -2,8 +2,9 @@ import TapeBound.Bound
 import TapeBound.Witness
 
 /-!
-`5` is the least constant `c` such that every input writes at most
-`length + c` tape words.
+`5` is the least constant `c` such that every input of the model writes at
+most `length + c` tape words. The README records where the model differs
+from the C++ parser.
 -/
 
 namespace TapeBound

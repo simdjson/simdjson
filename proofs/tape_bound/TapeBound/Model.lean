@@ -4,9 +4,10 @@ import TapeBound.Basic
 Executable model of the DOM parse path that writes the tape.
 
 Mapping to the C++ sources:
-* `stage1` follows the pseudo-structural rule in
-  `src/generic/stage1/json_scanner.h`. Padding is not scanned: stage 1
-  replaces bytes past `len` with spaces
+* `stage1` follows the pseudo-structural rule used by the model: a quote
+  outside a string opens a string. The SIMD scanner also drops a quote whose
+  preceding backslash run has odd length, including outside a string.
+  Padding is not scanned: stage 1 replaces bytes past `len` with spaces
   (`src/generic/stage1/buf_block_reader.h`).
 * `finishIndexes` appends the two indexes equal to `len` and the following
   `0`, as `json_structural_indexer::finish` does.
@@ -18,8 +19,8 @@ Mapping to the C++ sources:
 The model counts stored tape words. A skip advances the pointer; the start
 word is stored later when the container closes or the document ends.
 
-This is a model. The link to the C++ parser is by inspection plus
-`check_against_parser.py`.
+This is a model. `parsePrimitive` follows the default parser, where
+`SIMDJSON_ENABLE_NAN_INF` is 0. The theorem in `Main.lean` bounds this model.
 -/
 
 namespace TapeBound

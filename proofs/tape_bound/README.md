@@ -1,11 +1,9 @@
 # DOM tape bound
 
-This Lake project proves that the DOM tape allocation `capacity + 5` is large
-enough, and that 5 is the least constant that works for every input.
-
-The model is in `TapeBound/Model.lean`. It follows stage 1 structural indexing
-and the stage 2 tape walk closely enough to count the words written before the
-parse returns.
+This Lake project proves a tape-word bound for the executable model in
+`TapeBound/Model.lean`. The theorem is about that model. It is evidence for
+the DOM allocation `capacity + 5`, and the model follows the default parser
+closely enough to count the words written before the parse returns.
 
 ## What is proved
 
@@ -13,7 +11,7 @@ parse returns.
 
 - for every buffer, padding byte, and maximum depth, the model writes at most
   `buf.length + 5` tape words;
-- no smaller constant works for every input.
+- no smaller constant works for every input of the model.
 
 The lower bound uses the length-5 input `[[[1]` with padding byte `]`. That
 input writes 10 tape words. The same count is checked for the next two members
@@ -24,7 +22,28 @@ of the family `[[[1` followed by `k` copies of `,1` and then `]`:
 - `k = 2` writes 14 words and has length 9.
 
 The general statement for every `k` is not proved here. The three checked
-witnesses, together with the upper bound, already show that 5 is minimal.
+witnesses, together with the upper bound, already show that 5 is minimal for
+the model.
+
+## Where the model differs from the C++ parser
+
+The theorem counts words written by `tapeWordsList`. Two parser behaviors are
+outside that count:
+
+- `parsePrimitive` accepts `true`, `false`, `null`, strings, and numbers.
+  It rejects `NaN` and `Infinity`. That matches the default build, where
+  `SIMDJSON_ENABLE_NAN_INF` is 0. With that option enabled, a nonfinite atom
+  is a two-word value, and the model stops without writing those words.
+- `stage1Go` treats every quote outside a string as the start of a string.
+  The SIMD scanner in `src/generic/stage1/json_string_scanner.h` clears a
+  quote when the preceding backslash run has odd length, including outside a
+  string. For `[1] \" ]`, the model reports an unclosed string and counts
+  zero words. The default parser writes six tape words and then returns
+  `TAPE_ERROR`.
+
+On the default parser, `[1] \" ]` wrote 6 tape words and `[NaN,1]` wrote no
+completed root word. Both counts are within `length + 5`. The proved
+statement is the bound on the model.
 
 ## Build
 
