@@ -134,6 +134,36 @@ same directory.
 - Comments do not use contractions. Comment a non-obvious algorithm. Do not narrate the next line.
 - Functions and variables are snake_case. Compile-time constants are `UPPER_SNAKE`.
 
+## Keep the buffer proofs up to date
+
+`proofs/` holds Lean proofs that the parser never writes past its buffers:
+
+- `proofs/tape_bound`: the DOM tape.
+- `proofs/string_bound`: the string buffer of DOM and On-Demand.
+
+The proofs are about a model of the C++ code. They still build when the C++
+code changes, so a successful `lake build` does not show that the code is safe.
+If your change could affect how much of a buffer is used, update the model and
+the proofs in the same pull request. This includes a change to:
+
+- the size of the tape or of the string buffer, `SIMDJSON_PADDING`, or `MINIMAL_DOCUMENT_CAPACITY`;
+- what is written to the tape or to the string buffer, or when: string unescaping, `BYTES_PROCESSED` in any kernel, length prefixes, null bytes, big integers, new tape types;
+- the structural indexes or their sentinels in stage 1, the batch boundaries of a stream, or the stage 2 walk;
+- where On-Demand writes strings, or when it reuses the string buffer.
+
+Read the README of each proof: it lists what the model covers and, for the
+string buffer, which C++ code it follows. Then build both:
+
+```bash
+(cd proofs/tape_bound && lake build)
+(cd proofs/string_bound && lake build)
+```
+
+Do not use `sorry`, add an axiom, or weaken a theorem to make a proof pass. If
+the proof fails, the buffer may be too small: look for an input that overflows
+it. If you cannot update a proof, say so in the pull request. If your change
+does not affect the buffers but touches this code, say why.
+
 ## Do not use value_unsafe()
 
 `simdjson_result<T>::value_unsafe()` returns the stored value and does not look at the error. On failure that value is a default or a partial result. Do not call it in new code, tests, examples, or benchmarks. Do not "check `error()` and then call `value_unsafe()`".

@@ -42,10 +42,26 @@ inline error_code document::allocate(size_t capacity, const buffer_allocator *al
   // worse with "[7,7,7,7,6,7,7,7,6,7,7,6,[7,7,7,7,6,7,7,7,6,7,7,6,7,7,7,7,7,7,6"
   //where capacity + 1 tape elements are
   // generated, see issue https://github.com/simdjson/simdjson/issues/345
-  if(capacity + 3 < capacity) {
+  //
+  // A valid document writes at most capacity + 3 tape words, as with "[1,1,1]".
+  // Stage 1 appends two indexes equal to len. If the document is incomplete and
+  // buf[len] is ']' or '}', stage 2 can read that padding byte twice, write two
+  // extra closing words and the final root word, and then report the error.
+  // The worst case is capacity + 5 tape words.
+  // SIMDJSON_ROUNDUP_N then adds 63 before masking. Both additions must fit in
+  // size_t. Otherwise a 32-bit capacity such as 0xffffffbc rounds to zero tape
+  // words, allocate can succeed, and a later parse writes past the tape.
+  if (capacity > SIZE_MAX - 5 - 63) {
     return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
   }
-  size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 3, 64);
+  size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 5, 64);
+  // The default allocator uses new[]. GCC throws bad_array_new_length when the
+  // byte size exceeds PTRDIFF_MAX, and that exception cannot leave this
+  // noexcept function. On 32-bit, 268435456 tape words are one byte past that
+  // limit.
+  if (tape_capacity > size_t(PTRDIFF_MAX) / sizeof(uint64_t)) {
+    return CAPACITY;
+  }
   // a document with only zero-length strings... could have capacity/3 string
   // and we would need capacity/3 * 5 bytes on the string buffer
   if(5 * (capacity / 3) + SIMDJSON_PADDING < SIMDJSON_PADDING) {

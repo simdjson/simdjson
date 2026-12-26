@@ -224,8 +224,27 @@ namespace document_tests {
     return true;
   }
 
+  // On 32-bit size_t, capacity + 5 rounded up to 64 words overflows for
+  // capacities above SIZE_MAX - 68. Those requests must fail with CAPACITY
+  // and must not record a capacity for a zero-length tape.
+  bool tape_roundup_overflow_is_rejected() {
+    if (sizeof(size_t) != 4) { return true; }
+    const size_t capacities[] = {
+      size_t(0xffffffbc), size_t(0xffffffbd), size_t(0xffffffbe),
+      // These round to 268435456 tape words, one byte past PTRDIFF_MAX.
+      size_t(0x0fffffbc), size_t(0x0fffffbd)
+    };
+    for (size_t capacity : capacities) {
+      simdjson::dom::document doc;
+      ASSERT_ERROR(doc.allocate(capacity), simdjson::CAPACITY);
+      ASSERT_EQUAL(doc.capacity(), size_t(0));
+    }
+    return true;
+  }
+
   bool run() {
     return issue938() &&
+           tape_roundup_overflow_is_rejected() &&
            lone_atoms() &&
            padded_with_open_bracket() &&
            bad_example() &&
