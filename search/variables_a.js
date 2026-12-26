@@ -1,5 +1,4 @@
 var searchData=
 [
-  ['nested_5fbracket_5fpadding_0',['nested_bracket_padding',['../structsimdjson_1_1fractured__json__options.html#a9d5385c89e09f31fbc30a452f8af7ab2',1,'simdjson::fractured_json_options']]],
-  ['number_5falignment_1',['number_alignment',['../structsimdjson_1_1fractured__json__options.html#a3173cffbb5e5f31fba5972711101ca3a',1,'simdjson::fractured_json_options']]]
+  ['open_5fcontainers_0',['open_containers',['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1dom__parser__implementation.html#a9c67c6c782f1296319a58ec1586f2329',1,'simdjson::SIMDJSON_IMPLEMENTATION::dom_parser_implementation']]]
 ];

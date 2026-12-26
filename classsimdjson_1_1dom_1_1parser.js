@@ -5,6 +5,7 @@ var classsimdjson_1_1dom_1_1parser =
     [ "~parser", "classsimdjson_1_1dom_1_1parser.html#aeb48211f320af02b58dc3d0505059844", null ],
     [ "allocate", "classsimdjson_1_1dom_1_1parser.html#af8f49755a335bc269cb02d24badfcdf9", null ],
     [ "capacity", "classsimdjson_1_1dom_1_1parser.html#aedf495a6e090929be23473e8a29f2fe2", null ],
+    [ "get_allocator", "classsimdjson_1_1dom_1_1parser.html#a92f77e51f4cc4d1f9d14619c53fb82d0", null ],
     [ "load", "classsimdjson_1_1dom_1_1parser.html#ac408e4da66b0ac7cf9734aa4973e0093", null ],
     [ "load_into_document", "classsimdjson_1_1dom_1_1parser.html#aa3fc69c5ff15c98e6b1ff9aa4811b040", null ],
     [ "load_many", "classsimdjson_1_1dom_1_1parser.html#a8d839fa94a8a800814164f225d987d0a", null ],
@@ -15,9 +16,10 @@ var classsimdjson_1_1dom_1_1parser =
     [ "parse", "classsimdjson_1_1dom_1_1parser.html#a16c7d1e28125ef7d5703244483f70984", null ],
     [ "parse_into_document", "classsimdjson_1_1dom_1_1parser.html#a1afc4d3b429363b503a5605d66081e30", null ],
     [ "parse_into_document_unpadded", "classsimdjson_1_1dom_1_1parser.html#a8aa3cc9f55814249e5751faba17e8d28", null ],
-    [ "parse_many", "classsimdjson_1_1dom_1_1parser.html#afc055ba3460bf453134dfd057c61b500", null ],
-    [ "parse_many", "classsimdjson_1_1dom_1_1parser.html#afb18710d2e2ef0fd40dda4887282bdb2", null ],
+    [ "parse_many", "classsimdjson_1_1dom_1_1parser.html#a71131d77539c9317807a96376550e4d9", null ],
+    [ "parse_many", "classsimdjson_1_1dom_1_1parser.html#a681464f5cb62ac972c9d55be18ab87a3", null ],
     [ "parse_unpadded", "classsimdjson_1_1dom_1_1parser.html#a8a27c6955bc5b542890b2c4825ee917c", null ],
+    [ "set_allocator", "classsimdjson_1_1dom_1_1parser.html#ad128fa3aa60bdf51bf74f4f66b4be6e0", null ],
     [ "set_max_capacity", "classsimdjson_1_1dom_1_1parser.html#a6977b4586bc601070cf100e2973a4cbc", null ],
     [ "threaded", "classsimdjson_1_1dom_1_1parser.html#a63fe2363db0d3acf458519698beaacf4", null ]
 ];

@@ -3,7 +3,7 @@ var classsimdjson_1_1dom_1_1element =
     [ "element", "classsimdjson_1_1dom_1_1element.html#a9dbf81ad662ad32168025e8e08686935", null ],
     [ "at", "classsimdjson_1_1dom_1_1element.html#aa8b5798004a859bf922778226b8c1cce", null ],
     [ "at", "classsimdjson_1_1dom_1_1element.html#aeb155c47ef7bebcad79e1b7449734030", null ],
-    [ "at_key", "classsimdjson_1_1dom_1_1element.html#a686a21f39c755dcbf95116757d2193bd", null ],
+    [ "at_key", "classsimdjson_1_1dom_1_1element.html#a9eeb110a6dd826b4269ea74ad6c8d4cc", null ],
     [ "at_key_case_insensitive", "classsimdjson_1_1dom_1_1element.html#a5185447e6bf8949e7c5e9c22711e8764", null ],
     [ "at_path", "classsimdjson_1_1dom_1_1element.html#ae63f42ca3ef7d7eda92b4366db200782", null ],
     [ "at_pointer", "classsimdjson_1_1dom_1_1element.html#a3777fed88f37555f2d090aeb604a117c", null ],
@@ -42,8 +42,10 @@ var classsimdjson_1_1dom_1_1element =
     [ "operator uint64_t", "classsimdjson_1_1dom_1_1element.html#ae3c0226046e29cfb0e868c5251a87e53", null ],
     [ "operator<", "classsimdjson_1_1dom_1_1element.html#a2f9448091caf47e5ecc325956e14ed73", null ],
     [ "operator==", "classsimdjson_1_1dom_1_1element.html#afbe1c01508f1cc39b41b79596cb5717b", null ],
-    [ "operator[]", "classsimdjson_1_1dom_1_1element.html#a367d22eeabc1881a8eb18bae2f2ba3b8", null ],
-    [ "operator[]", "classsimdjson_1_1dom_1_1element.html#aca693f57d73a5ce95d1f7bedf67289b7", null ],
+    [ "operator[]", "classsimdjson_1_1dom_1_1element.html#a7eda92eba18f20ec6fe5d9d021e1c0aa", null ],
+    [ "operator[]", "classsimdjson_1_1dom_1_1element.html#ab5c1e71b6e7fedb675f6ac405947d0f9", null ],
+    [ "rbegin", "classsimdjson_1_1dom_1_1element.html#a75329856c64df10f304c0d1a5180bd90", null ],
+    [ "rend", "classsimdjson_1_1dom_1_1element.html#a13cf1ff74442f334af11afac62f6bb0f", null ],
     [ "tie", "classsimdjson_1_1dom_1_1element.html#a5342161b8c52c78b2f5edac10e9d05ca", null ],
     [ "type", "classsimdjson_1_1dom_1_1element.html#a19162bf6d94fb6c21bb2bf2e9b78ff0d", null ]
 ];

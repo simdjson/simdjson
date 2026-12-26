@@ -1,0 +1,25 @@
+var searchData=
+[
+  ['macro_0',['NDEBUG macro',['../md_doc_2performance.html#autotoc_md199',1,'']]],
+  ['managers_1',['Using simdjson with package managers',['../md_doc_2basics.html#autotoc_md2',1,'']]],
+  ['manually_20selecting_20the_20implementation_2',['Manually Selecting the Implementation',['../md_doc_2implementation-selection.html#autotoc_md142',1,'']]],
+  ['many_20threads_3',['Parsing on many threads',['../md_doc_2iterate__many.html#autotoc_md150',1,'']]],
+  ['mapped_20file_4',['mapped file',['../md_doc_2iterate__many.html#autotoc_md153',1,'Streaming directly from a memory-mapped file'],['../md_doc_2parse__many.html#autotoc_md193',1,'Streaming directly from a memory-mapped file']]],
+  ['matching_20algorithm_20with_20describe_5',['Inspecting the matching algorithm with &lt;span class=&quot;tt&quot;&gt;describe()&lt;/span&gt;',['../md_doc_2basics.html#autotoc_md45',1,'']]],
+  ['maximum_20depth_6',['maximum depth',['../md_doc_2basics.html#autotoc_md66',1,'Limiting the maximum depth'],['../md_doc_2dom.html#autotoc_md129',1,'Limiting the maximum depth']]],
+  ['maximum_20efficiency_7',['maximum efficiency',['../md_doc_2dom.html#autotoc_md130',1,'Reusing the parser for maximum efficiency'],['../md_doc_2performance.html#autotoc_md200',1,'Reusing the parser for maximum efficiency']]],
+  ['member_8',['Custom (de)serialization of a member',['../md_doc_2basics.html#autotoc_md26',1,'']]],
+  ['memory_20capacity_9',['Memory Capacity',['../md_doc_2dom.html#autotoc_md131',1,'Server Loops: Long-Running Processes and Memory Capacity'],['../md_doc_2performance.html#autotoc_md202',1,'Server Loops: Long-Running Processes and Memory Capacity']]],
+  ['memory_20mapped_20file_10',['memory mapped file',['../md_doc_2iterate__many.html#autotoc_md153',1,'Streaming directly from a memory-mapped file'],['../md_doc_2parse__many.html#autotoc_md193',1,'Streaming directly from a memory-mapped file']]],
+  ['minify_20json_20from_20the_20command_20line_11',['sjmin: minify JSON from the command line',['../md_doc_2sjmin.html',1,'']]],
+  ['minifying_20json_20strings_20without_20parsing_12',['Minifying JSON strings without parsing',['../md_doc_2basics.html#autotoc_md29',1,'']]],
+  ['misprediction_13',['Type Blindness and Branch Misprediction',['../md_doc_2ondemand__design.html#autotoc_md172',1,'']]],
+  ['mixing_20compiler_20flags_14',['Mixing compiler flags',['../md_doc_2implementation-selection.html#autotoc_md138',1,'']]],
+  ['mixing_20variables_20and_20callbacks_15',['Mixing variables and callbacks',['../md_doc_2basics.html#autotoc_md40',1,'']]],
+  ['mode_16',['mode',['../md_doc_2iterate__many.html#autotoc_md158',1,'Limitations of the comma-separated mode'],['../md_doc_2parse__many.html#autotoc_md197',1,'Limitations of the comma-separated mode']]],
+  ['mode_201_3a_20with_20type_20validation_20recommended_17',['Mode 1: With Type Validation (Recommended)',['../md_doc_2compile__time__accessors.html#autotoc_md93',1,'']]],
+  ['mode_202_3a_20without_20validation_18',['Mode 2: Without Validation',['../md_doc_2compile__time__accessors.html#autotoc_md94',1,'']]],
+  ['model_20dom_20front_20end_19',['The Document-Object-Model (DOM) front-end',['../md_doc_2dom.html',1,'']]],
+  ['modes_20',['Two Usage Modes',['../md_doc_2compile__time__accessors.html#autotoc_md92',1,'']]],
+  ['motivation_21',['Motivation',['../md_doc_2iterate__many.html#autotoc_md145',1,'Motivation'],['../md_doc_2parse__many.html#autotoc_md183',1,'Motivation']]]
+];

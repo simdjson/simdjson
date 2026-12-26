@@ -17,6 +17,7 @@ var dir_49a0b2767ded4a45005c5d6720a18cd1 =
     [ "annotations.h", "annotations_8h.html", null ],
     [ "arm64.h", "arm64_8h_source.html", null ],
     [ "base.h", "base_8h_source.html", null ],
+    [ "buffer_allocator.h", "buffer__allocator_8h_source.html", null ],
     [ "builder.h", "builder_8h_source.html", null ],
     [ "builtin.h", "builtin_8h_source.html", null ],
     [ "common_defs.h", "common__defs_8h_source.html", null ],

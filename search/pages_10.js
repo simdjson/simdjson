@@ -1,0 +1,27 @@
+var searchData=
+[
+  ['large_20files_20and_20huge_20page_20support_0',['Large files and huge page support',['../md_doc_2performance.html#autotoc_md203',1,'']]],
+  ['large_20stream_20in_20chunks_1',['Reading a large stream in chunks',['../md_doc_2iterate__many.html#autotoc_md162',1,'']]],
+  ['lasx_2',['LoongArch: LSX and LASX',['../md_doc_2implementation-selection.html#autotoc_md137',1,'']]],
+  ['legacy_20allow_5fcomma_5fseparated_20parameter_20deprecated_3',['Legacy &lt;span class=&quot;tt&quot;&gt;allow_comma_separated&lt;/span&gt; parameter (deprecated)',['../md_doc_2iterate__many.html#autotoc_md159',1,'']]],
+  ['library_20instead_4',['Using the library instead',['../md_doc_2sjmin.html#autotoc_md216',1,'']]],
+  ['lifetime_5',['Lifetime',['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md249',1,'IMPORTANT: Buffer Lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md253',1,'IMPORTANT: Buffer Lifetime'],['../classsimdjson_1_1dom_1_1parser.html#autotoc_md228',1,'IMPORTANT: Document Lifetime'],['../classsimdjson_1_1dom_1_1parser.html#autotoc_md231',1,'IMPORTANT: Document Lifetime'],['../classsimdjson_1_1dom_1_1parser.html#autotoc_md232',1,'IMPORTANT: Document Lifetime'],['../classsimdjson_1_1dom_1_1parser.html#autotoc_md236',1,'IMPORTANT: Document Lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md250',1,'IMPORTANT: Document Lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md254',1,'IMPORTANT: Document Lifetime']]],
+  ['lifetime_6',['lifetime',['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md261',1,'IMPORTANT: string_view lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1parser.html#autotoc_md262',1,'IMPORTANT: string_view lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1raw__json__string.html#autotoc_md263',1,'IMPORTANT: string_view lifetime'],['../classsimdjson_1_1_s_i_m_d_j_s_o_n___i_m_p_l_e_m_e_n_t_a_t_i_o_n_1_1ondemand_1_1raw__json__string.html#autotoc_md264',1,'IMPORTANT: string_view lifetime']]],
+  ['limitations_7',['Limitations',['../md_doc_2compile__time__accessors.html#autotoc_md111',1,'']]],
+  ['limitations_20compile_20time_20errors_8',['Limitations (compile-time errors)',['../md_doc_2compile__time.html#autotoc_md87',1,'']]],
+  ['limitations_20of_20the_20comma_20separated_20mode_9',['Limitations of the comma separated mode',['../md_doc_2iterate__many.html#autotoc_md158',1,'Limitations of the comma-separated mode'],['../md_doc_2parse__many.html#autotoc_md197',1,'Limitations of the comma-separated mode']]],
+  ['limitations_20of_20the_20on_20demand_20approach_10',['Limitations of the On-Demand Approach',['../md_doc_2ondemand__design.html#autotoc_md179',1,'']]],
+  ['limiting_20the_20maximum_20depth_11',['Limiting the maximum depth',['../md_doc_2basics.html#autotoc_md66',1,'Limiting the maximum depth'],['../md_doc_2dom.html#autotoc_md129',1,'Limiting the maximum depth']]],
+  ['line_12',['sjmin: minify JSON from the command line',['../md_doc_2sjmin.html',1,'']]],
+  ['lines_13',['Whitespace-delimited (default, NDJSON / JSON Lines)',['../md_doc_2iterate__many.html#autotoc_md165',1,'']]],
+  ['lines_14',['Newline-Delimited JSON (ndjson) and JSON lines',['../md_doc_2basics.html#autotoc_md56',1,'']]],
+  ['list_15',['Deprecated List',['../deprecated.html',1,'']]],
+  ['loading_20and_20parsing_20json_20documents_16',['The basics: loading and parsing JSON documents',['../md_doc_2basics.html#autotoc_md5',1,'']]],
+  ['loading_20and_20parsing_20json_20documents_20using_20the_20dom_20front_20end_17',['The Basics: Loading and Parsing JSON Documents using the DOM front-end',['../md_doc_2dom.html#autotoc_md115',1,'']]],
+  ['loading_20from_20disk_18',['Loading from disk',['../md_doc_2compile__time.html#autotoc_md86',1,'']]],
+  ['location_20in_20document_19',['Current location in document',['../md_doc_2basics.html#autotoc_md51',1,'']]],
+  ['long_20running_20processes_20and_20memory_20capacity_20',['Long Running Processes and Memory Capacity',['../md_doc_2dom.html#autotoc_md131',1,'Server Loops: Long-Running Processes and Memory Capacity'],['../md_doc_2performance.html#autotoc_md202',1,'Server Loops: Long-Running Processes and Memory Capacity']]],
+  ['loongarch_3a_20lsx_20and_20lasx_21',['LoongArch: LSX and LASX',['../md_doc_2implementation-selection.html#autotoc_md137',1,'']]],
+  ['loops_3a_20long_20running_20processes_20and_20memory_20capacity_22',['Loops: Long Running Processes and Memory Capacity',['../md_doc_2dom.html#autotoc_md131',1,'Server Loops: Long-Running Processes and Memory Capacity'],['../md_doc_2performance.html#autotoc_md202',1,'Server Loops: Long-Running Processes and Memory Capacity']]],
+  ['lsx_20and_20lasx_23',['LoongArch: LSX and LASX',['../md_doc_2implementation-selection.html#autotoc_md137',1,'']]]
+];
