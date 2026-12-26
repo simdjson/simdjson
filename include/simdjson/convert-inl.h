@@ -53,6 +53,9 @@ inline std::remove_pointer_t<parser_type> &auto_parser<parser_type>::parser() no
 template <typename parser_type>
 template <typename T>
 inline simdjson_result<T> auto_parser<parser_type>::result() & noexcept(is_nothrow_gettable<T>) {
+  static_assert(!simdjson::contains_string_view_v<T>,
+      "simdjson::from cannot return a type that holds std::string_view: the view points into the parser buffer, "
+      "which does not outlive the parse here; use get<T>() on a live document or store strings as std::string");
   if (m_error != SUCCESS) {
     return m_error;
   }

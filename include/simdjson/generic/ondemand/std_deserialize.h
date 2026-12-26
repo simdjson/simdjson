@@ -1137,6 +1137,51 @@ error_code tag_invoke(deserialize_tag, ValT &val, T &out) noexcept {
 
 #endif // SIMDJSON_STATIC_REFLECTION
 
+// True when T is a string_view, or contains one through the containers,
+// wrappers and reflected members that deserialization fills. Such a value holds
+// views into the input or the parser string buffer, so returning it from a
+// temporary parser leaves dangling views. Visiting lists the types being
+// searched, so that the search terminates on recursive structures.
+template <typename T, typename... Visiting>
+consteval bool type_contains_string_view() {
+  using U = std::remove_cvref_t<T>;
+  if constexpr ((std::is_same_v<U, Visiting> || ...)) {
+    return false;
+  } else if constexpr (std::is_same_v<U, std::string_view>
+#if SIMDJSON_SUPPORTS_CHAR8_T
+                       || std::is_same_v<U, std::u8string_view>
+#endif
+  ) {
+    return true;
+  } else if constexpr (!std::is_class_v<U>) {
+    return false;
+  } else if constexpr (concepts::optional_type<U> || concepts::smart_pointer<U>) {
+    return type_contains_string_view<std::remove_cvref_t<decltype(*std::declval<U &>())>, U, Visiting...>();
+  } else if constexpr (concepts::string_view_keyed_map<U>) {
+    return type_contains_string_view<std::remove_cvref_t<typename U::key_type>, U, Visiting...>() ||
+           type_contains_string_view<std::remove_cvref_t<typename U::mapped_type>, U, Visiting...>();
+  } else if constexpr (concepts::appendable_containers<U>) {
+    return type_contains_string_view<std::remove_cvref_t<typename U::value_type>, U, Visiting...>();
+  } else if constexpr (concepts::container_but_not_string<U>) {
+    return type_contains_string_view<std::remove_cvref_t<std::ranges::range_value_t<U>>, U, Visiting...>();
+#if SIMDJSON_STATIC_REFLECTION
+  } else if constexpr (user_defined_type<U>) {
+    bool result = false;
+    template for (constexpr auto path : std::define_static_array(key_selector_reflection_detail::eligible_fields(^^U))) {
+      using field = [: path :];
+      using M = typename [: std::meta::type_of(field::leaf) :];
+      result = result || type_contains_string_view<std::remove_cvref_t<M>, U, Visiting...>();
+    }
+    return result;
+#endif
+  } else {
+    return false;
+  }
+}
+
+template <typename T>
+inline constexpr bool contains_string_view_v = type_contains_string_view<T>();
+
 } // namespace simdjson
 
 #endif // SIMDJSON_ONDEMAND_DESERIALIZE_H

@@ -70,6 +70,13 @@ if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
     set_property(TEST ${name}_should_not_compile PROPERTY WILL_FAIL FALSE)
     set_property(TEST ${name}_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
   endforeach()
+  # A value holding string_views would point into the parser buffer that
+  # simdjson::from destroys when the full-expression ends.
+  add_dual_compile_test(dangling_from_string_view)
+  target_compile_features(dangling_from_string_view_should_compile PRIVATE cxx_std_20)
+  target_compile_features(dangling_from_string_view_should_not_compile PRIVATE cxx_std_20)
+  set_property(TEST dangling_from_string_view_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST dangling_from_string_view_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "string_view")
 endif()
 
 # string_builder::append() must reject 128-bit integers rather than truncate
@@ -172,4 +179,10 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY WILL_FAIL FALSE)
   set_property(TEST extract_from_flatten_string_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "flatten requires a member whose type is a structure serialized")
+  # A reflected structure with a string_view member cannot be returned from
+  # simdjson::from: the view points into the parser buffer.
+  add_dual_compile_test(dangling_from_reflected_string_view)
+  set_property(TEST dangling_from_reflected_string_view_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST dangling_from_reflected_string_view_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
+    "string_view")
 endif()
