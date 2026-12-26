@@ -1025,7 +1025,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     return SUCCESS;
   }
 #endif
-  WRITE_INTEGER(negative ? (~i+1) : i, src, writer);
+  // Negates i if the number is negative. GCC can turn a selection on the sign into a branch, which mispredicts when
+  // the signs are mixed.
+  const uint64_t sign = 0 - uint64_t(negative);
+  WRITE_INTEGER((i ^ sign) - sign, src, writer);
   return SUCCESS;
 }
 
