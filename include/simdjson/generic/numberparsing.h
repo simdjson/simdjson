@@ -918,10 +918,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -936,6 +935,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -946,7 +949,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
