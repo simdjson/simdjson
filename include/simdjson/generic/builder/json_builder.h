@@ -9,9 +9,12 @@
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 #if SIMDJSON_STATIC_REFLECTION
 
+#include <algorithm>
+#include <array>
 #include <charconv>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -340,6 +343,61 @@ template <auto enum_val>
 inline constexpr const char *cached_enum_key = std::define_static_string(
     constevalutil::consteval_to_quoted_escaped(simdjson::get_json_key_name<enum_val>()));
 
+template <class T>
+inline constexpr auto cached_enumerators = std::define_static_array(std::meta::enumerators_of(^^T));
+
+// A table indexed by value - first, with width bytes per quoted name.
+struct enum_layout {
+  uint64_t first;
+  size_t size;
+  size_t width;
+};
+
+template <class T>
+consteval std::optional<enum_layout> make_enum_layout() {
+  if constexpr (cached_enumerators<T>.empty()) {
+    return std::nullopt;
+  }
+  using U = std::underlying_type_t<T>;
+  U low = (std::numeric_limits<U>::max)();
+  U high = (std::numeric_limits<U>::min)();
+  size_t length = 0;
+  template for (constexpr auto enum_val : cached_enumerators<T>) {
+    constexpr U value = static_cast<U>([:enum_val:]);
+    low = (std::min)(low, value);
+    high = (std::max)(high, value);
+    length = (std::max)(length, std::char_traits<char>::length(cached_enum_key<enum_val>));
+  };
+  const uint64_t span = static_cast<uint64_t>(high) - static_cast<uint64_t>(low);
+  if (span >= 256 || length > 32) {
+    return std::nullopt;
+  }
+  return enum_layout{static_cast<uint64_t>(low), size_t(span) + 1,
+                     constevalutil::padded_key_length(length)};
+}
+
+template <size_t Width>
+struct enum_name {
+  char text[Width]; // the quoted name, padded with zeros
+  uint8_t size;     // 0 if no enumerator has this value
+};
+
+template <class T, enum_layout Layout>
+consteval auto make_enum_names() {
+  std::array<enum_name<Layout.width>, Layout.size> names{};
+  template for (constexpr auto enum_val : cached_enumerators<T>) {
+    const uint64_t value = static_cast<uint64_t>(static_cast<std::underlying_type_t<T>>([:enum_val:]));
+    auto &name = names[size_t(value - Layout.first)];
+    // The first of several enumerators with the same value wins.
+    if (name.size == 0) {
+      const std::string_view key(cached_enum_key<enum_val>);
+      std::copy(key.begin(), key.end(), name.text);
+      name.size = static_cast<uint8_t>(key.size());
+    }
+  };
+  return names;
+}
+
 // Write the "key":value pairs of the members of t (without the braces), each
 // preceded by a comma unless it is the first one. The members of a member
 // annotated with flatten are written in its place.
@@ -584,23 +642,33 @@ simdjson_really_inline constexpr void atom(W &w, const T &ptr) {
 template <class W, typename T>
   requires(std::is_enum_v<T> && !require_custom_serialization<T>)
 simdjson_really_inline void atom(W &w, const T &e) {
-#if SIMDJSON_STATIC_REFLECTION
-  static constexpr auto enumerators = std::define_static_array(std::meta::enumerators_of(^^T));
-  template for (constexpr auto enum_val : enumerators) {
-    constexpr const char *enum_str = annotation_detail::cached_enum_key<enum_val>;
-    constexpr size_t enum_str_len = std::char_traits<char>::length(enum_str);
-    if (e == [:enum_val:]) {
-      if (!w.ensure(enum_str_len)) return;
-      w.put_bytes(enum_str, enum_str_len, enum_str_len);
+  constexpr auto layout = annotation_detail::make_enum_layout<T>();
+  if constexpr (layout) {
+    // Comparing with each enumerator in turn mispredicts when the values vary.
+    static constexpr auto names = annotation_detail::make_enum_names<T, *layout>();
+    const uint64_t index = static_cast<uint64_t>(static_cast<std::underlying_type_t<T>>(e)) - layout->first;
+    if (index < layout->size && names[index].size != 0) {
+      if (!w.ensure(layout->width)) {
+        return;
+      }
+      w.put_bytes(names[index].text, layout->width, names[index].size);
       return;
     }
-  };
+  } else {
+    template for (constexpr auto enum_val : annotation_detail::cached_enumerators<T>) {
+      constexpr const char *enum_str = annotation_detail::cached_enum_key<enum_val>;
+      constexpr size_t enum_str_len = std::char_traits<char>::length(enum_str);
+      if (e == [:enum_val:]) {
+        if (!w.ensure(enum_str_len)) {
+          return;
+        }
+        w.put_bytes(enum_str, enum_str_len, enum_str_len);
+        return;
+      }
+    };
+  }
   // Fallback to integer if enum value not found
   atom(w, static_cast<std::underlying_type_t<T>>(e));
-#else
-  // Fallback: serialize as integer if reflection not available
-  atom(w, static_cast<std::underlying_type_t<T>>(e));
-#endif
 }
 
 // Support for appendable containers that don't have operator[] (sets, etc.)
@@ -688,7 +756,7 @@ inline constexpr bool is_bounded_v = is_bounded<T>();
 template <class T>
 consteval size_t enum_bound() {
   size_t bound = 20; // the integer fallback
-  template for (constexpr auto enum_val : std::define_static_array(std::meta::enumerators_of(^^T))) {
+  template for (constexpr auto enum_val : annotation_detail::cached_enumerators<T>) {
     constexpr size_t len = std::char_traits<char>::length(annotation_detail::cached_enum_key<enum_val>);
     bound = (std::max)(bound, len);
   };

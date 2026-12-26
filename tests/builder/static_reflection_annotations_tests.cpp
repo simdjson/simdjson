@@ -640,6 +640,30 @@ bool enum_annotations_test() {
   ASSERT_SUCCESS(parse_as(R"({"status":"DONE"})", t));
   ASSERT_TRUE(t.status == Status::done);
   ASSERT_ERROR(parse_as(R"({"status":"inProgress"})", t), simdjson::INCORRECT_TYPE);
+
+  // After escaping and quoting, the manager label fits the 32-byte name
+  // slot exactly. The security label needs 33 bytes and uses the fallback.
+  enum class Review {
+    security [[= simdjson::rename<"Waiting for \"security review\"">]],
+    approved
+  };
+  ASSERT_SUCCESS(simdjson::to_json(std::vector<Review>{Review::security, Review::approved}).get(out));
+  ASSERT_EQUAL(out, R"(["Waiting for \"security review\"","approved"])");
+
+  enum class Label {
+    manager [[= simdjson::rename<"Waiting for \"manager review\"">]],
+    path [[= simdjson::rename<"c\\d">]],
+    control [[= simdjson::rename<"e\n\x01">]],
+    empty [[= simdjson::rename<"">]]
+  };
+  struct Labels {
+    std::vector<Label> names;
+    [[= simdjson::with<yes_no>]] bool enabled;
+  };
+  // The custom writer forces capacity checks. Even the empty label copies a full slot.
+  Labels labels{{Label::empty, Label::manager, Label::path, Label::control}, true};
+  ASSERT_SUCCESS(simdjson::to_json(labels, out, 1));
+  ASSERT_EQUAL(out, R"({"names":["","Waiting for \"manager review\"","c\\d","e\n\u0001"],"enabled":"yes"})");
 #endif
   TEST_SUCCEED();
 }
