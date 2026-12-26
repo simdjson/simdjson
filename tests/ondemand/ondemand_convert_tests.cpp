@@ -933,13 +933,108 @@ bool test_to_vs_from_equivalence() {
 }
 
 #endif // SIMDJSON_EXCEPTIONS
+
+#if SIMDJSON_SUPPORTS_CONCEPTS
+bool test_lazy_parser_lookup() {
+  TEST_START();
+  // Verify thread-local parser lookup is deferred on direct-parsed calls, and
+  // materializes lazily on fallback to On Demand or explicit parser() access.
+  {
+    (void)simdjson::ondemand::parser::release_parser();
+
+    auto bjson = "true"_padded;
+    bool b = false;
+    ASSERT_SUCCESS(simdjson::from(bjson).get(b));
+    ASSERT_TRUE(b);
+
+    auto ijson = "-1234567"_padded;
+    int64_t iv = 0;
+    ASSERT_SUCCESS(simdjson::from(ijson).get(iv));
+    ASSERT_EQUAL(iv, -1234567);
+
+    auto ujson = "1234567"_padded;
+    uint64_t uv = 0;
+    ASSERT_SUCCESS(simdjson::from(ujson).get(uv));
+    ASSERT_EQUAL(uv, 1234567u);
+
+    auto sjson = "\"hello\""_padded;
+    std::string sv;
+    ASSERT_SUCCESS(simdjson::from(sjson).get(sv));
+    ASSERT_EQUAL(sv, "hello");
+
+    auto vdjson = "[1.5, 2.25]"_padded;
+    std::vector<double> vd;
+    ASSERT_SUCCESS(simdjson::from(vdjson).get(vd));
+    ASSERT_EQUAL(vd.size(), 2u);
+    ASSERT_EQUAL(vd[0], 1.5);
+    ASSERT_EQUAL(vd[1], 2.25);
+
+    // None of the direct-parsed calls above should allocate the thread-local parser.
+    ASSERT_TRUE(!simdjson::ondemand::parser::release_parser());
+
+    // On-Demand fallback (object) must lazily allocate the thread-local parser.
+    auto ojson = R"({"k": 1})"_padded;
+    auto ap_obj = simdjson::from(ojson);
+    simdjson::ondemand::object obj;
+    ASSERT_SUCCESS(ap_obj.object().get(obj));
+    int64_t kv = 0;
+    ASSERT_SUCCESS(obj["k"].get(kv));
+    ASSERT_EQUAL(kv, 1);
+    ASSERT_TRUE(simdjson::ondemand::parser::release_parser());
+
+    // On-Demand fallback (scalar double) must also lazily allocate the parser.
+    auto djson = "3.25"_padded;
+    double d = 0.0;
+    ASSERT_SUCCESS(simdjson::from(djson).get(d));
+    ASSERT_EQUAL(d, 3.25);
+    ASSERT_TRUE(simdjson::ondemand::parser::release_parser());
+
+    // Explicit parser() access after a direct parse must also resolve lazily.
+    auto ap = simdjson::from(bjson);
+    ASSERT_SUCCESS(ap.result<bool>().get(b));
+    ASSERT_TRUE(b);
+    ASSERT_TRUE(!simdjson::ondemand::parser::release_parser());
+    ASSERT_EQUAL(&ap.parser(), &simdjson::ondemand::parser::get_parser());
+    ASSERT_TRUE(simdjson::ondemand::parser::release_parser());
+  }
+
+  // Custom parser passed explicitly must not allocate the thread-local parser.
+  {
+    (void)simdjson::ondemand::parser::release_parser();
+    simdjson::ondemand::parser custom_parser;
+    auto json = R"({"k": 2})"_padded;
+    auto ap = simdjson::from(custom_parser, json);
+    simdjson::ondemand::object obj;
+    ASSERT_SUCCESS(ap.object().get(obj));
+    int64_t kv = 0;
+    ASSERT_SUCCESS(obj["k"].get(kv));
+    ASSERT_EQUAL(kv, 2);
+    ASSERT_EQUAL(&ap.parser(), &custom_parser);
+    ASSERT_TRUE(!simdjson::ondemand::parser::release_parser());
+  }
+
+  // Owned (non-pointer) parser_type smoke test.
+  {
+    auto ojson = R"({"x": 7})"_padded;
+    simdjson::convert::internal::auto_parser<simdjson::ondemand::parser> owned(
+        simdjson::ondemand::parser{}, simdjson::padded_string_view(ojson));
+    simdjson::ondemand::object obj;
+    ASSERT_SUCCESS(owned.object().get(obj));
+    int64_t x = 0;
+    ASSERT_SUCCESS(obj["x"].get(x));
+    ASSERT_EQUAL(x, 7);
+  }
+  TEST_SUCCEED();
+}
+#endif // SIMDJSON_SUPPORTS_CONCEPTS
+
 bool run() {
   return
 #if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS && SIMDJSON_SUPPORTS_CONCEPTS
       missing_key_optional_player() && missing_key_player() && meeting_time_test() && meeting_test() && bad_player() && good_player() && complicated_weather_test() &&
 #endif
 #if SIMDJSON_SUPPORTS_CONCEPTS
-      simple_no_except() &&
+      simple_no_except() && test_lazy_parser_lookup() &&
 #endif
 #if SIMDJSON_EXCEPTIONS && SIMDJSON_SUPPORTS_CONCEPTS
       broken() && simple() && simple_optional() && with_parser() && to_array() &&
