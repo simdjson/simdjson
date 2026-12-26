@@ -649,6 +649,28 @@ namespace float_tests {
   }
 #endif // SIMDJSON_SUPPORTS_FLOAT64_T
 
+  // The slow path must read a large exponent in full: the zeros may bring it
+  // back into range.
+  bool long_exponent() {
+    TEST_START();
+    if (sizeof(void *) < 8) {
+      TEST_SUCCEED();
+    }
+    std::string input("0.");
+    input.append(268435455, '0');
+    const size_t prefix = input.size();
+    const auto parse = [&](const char *suffix) {
+      input.resize(prefix);
+      input.append(suffix);
+      return simdjson::internal::from_chars(input.data(), input.data() + input.size());
+    };
+    ASSERT_EQUAL(parse("1e268435456"), 1.0);
+    ASSERT_EQUAL(parse("1e2684354560"), std::numeric_limits<double>::infinity());
+    ASSERT_EQUAL(parse("12345678901234567890e2684354560"), std::numeric_limits<double>::infinity());
+    ASSERT_EQUAL(parse("1e-2684354560"), 0.0);
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return basic_values() &&
            out_of_range() &&
@@ -656,6 +678,7 @@ namespace float_tests {
            no_double_rounding() &&
            round_to_even() &&
            many_digits() &&
+           long_exponent() &&
            round_trip() &&
            wrong_type() &&
 #if SIMDJSON_SUPPORTS_FLOAT32_T
