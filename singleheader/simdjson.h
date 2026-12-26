@@ -1,4 +1,4 @@
-/* auto-generated on 2026-12-19 18:48:58 -0500. version 5.5.0 Do not edit! */
+/* auto-generated on 2026-12-26 13:24:29 -0500. version 5.6.0 Do not edit! */
 /* including simdjson.h:  */
 /* begin file simdjson.h */
 #ifndef SIMDJSON_H
@@ -2778,7 +2778,7 @@ namespace std {
 #define SIMDJSON_SIMDJSON_VERSION_H
 
 /** The version of simdjson being used (major.minor.revision) */
-#define SIMDJSON_VERSION "5.5.0"
+#define SIMDJSON_VERSION "5.6.0"
 
 namespace simdjson {
 enum {
@@ -2789,7 +2789,7 @@ enum {
   /**
    * The minor version (major.MINOR.revision) of simdjson being used.
    */
-  SIMDJSON_VERSION_MINOR = 5,
+  SIMDJSON_VERSION_MINOR = 6,
   /**
    * The revision (major.minor.REVISION) of simdjson being used.
    */
@@ -2901,7 +2901,7 @@ inline const char *error_message(error_code error) noexcept;
 /**
  * Write the error message to the output stream
  */
-inline std::ostream& operator<<(std::ostream& out, error_code error) noexcept;
+inline std::ostream& operator<<(std::ostream& out, error_code error);
 
 /**
  * Exception thrown when an exception-supporting simdjson method is called
@@ -3958,7 +3958,7 @@ inline const std::string error_message(int error) noexcept {
 }
 #endif // SIMDJSON_DISABLE_DEPRECATED_API
 
-inline std::ostream& operator<<(std::ostream& out, error_code error) noexcept {
+inline std::ostream& operator<<(std::ostream& out, error_code error) {
   return out << error_message(error);
 }
 
@@ -9014,6 +9014,9 @@ public:
     static_cast<formatter *>(this)->print_space();
   }
 
+private:
+  inline void append_integer_slow(uint64_t magnitude, bool negative);
+
 protected:
   // implementation details (subject to change)
   /** Backing buffer **/
@@ -9062,9 +9065,11 @@ protected:
       size = new_size;
     }
 
+    simdjson_inline size_t remaining() const { return capacity - size; }
+
     /** Makes room for n more bytes and returns where they go. **/
     simdjson_inline char *reserve(size_t n) {
-      if (capacity - size < n) {
+      if (simdjson_unlikely(remaining() < n)) {
         grow(size + n < capacity * 2 ? capacity * 2 : size + n);
       }
       return buffer + size;
@@ -9089,9 +9094,9 @@ protected:
     }
 
     static const size_t StaticCapacity = 64;
+    size_t size = 0;
     char array[StaticCapacity];
     char *buffer = array;
-    size_t size = 0;
     size_t capacity = StaticCapacity;
   } buffer{};
 };
@@ -12275,10 +12280,26 @@ inline error_code document::allocate(size_t capacity, const buffer_allocator *al
   // worse with "[7,7,7,7,6,7,7,7,6,7,7,6,[7,7,7,7,6,7,7,7,6,7,7,6,7,7,7,7,7,7,6"
   //where capacity + 1 tape elements are
   // generated, see issue https://github.com/simdjson/simdjson/issues/345
-  if(capacity + 3 < capacity) {
+  //
+  // A valid document writes at most capacity + 3 tape words, as with "[1,1,1]".
+  // Stage 1 appends two indexes equal to len. If the document is incomplete and
+  // buf[len] is ']' or '}', stage 2 can read that padding byte twice, write two
+  // extra closing words and the final root word, and then report the error.
+  // The worst case is capacity + 5 tape words.
+  // SIMDJSON_ROUNDUP_N then adds 63 before masking. Both additions must fit in
+  // size_t. Otherwise a 32-bit capacity such as 0xffffffbc rounds to zero tape
+  // words, allocate can succeed, and a later parse writes past the tape.
+  if (capacity > SIZE_MAX - 5 - 63) {
     return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
   }
-  size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 3, 64);
+  size_t tape_capacity = SIMDJSON_ROUNDUP_N(capacity + 5, 64);
+  // The default allocator uses new[]. GCC throws bad_array_new_length when the
+  // byte size exceeds PTRDIFF_MAX, and that exception cannot leave this
+  // noexcept function. On 32-bit, 268435456 tape words are one byte past that
+  // limit.
+  if (tape_capacity > size_t(PTRDIFF_MAX) / sizeof(uint64_t)) {
+    return CAPACITY;
+  }
   // a document with only zero-length strings... could have capacity/3 string
   // and we would need capacity/3 * 5 bytes on the string buffer
   if(5 * (capacity / 3) + SIMDJSON_PADDING < SIMDJSON_PADDING) {
@@ -13906,19 +13927,34 @@ namespace internal {
  * Minifier/formatter code.
  **/
 
+// Near the end of the buffer, grow only if the actual digits do not fit.
+template <class formatter>
+inline void
+base_formatter<formatter>::append_integer_slow(uint64_t magnitude, bool negative) {
+  simdjson_indeterminate char digits[21];
+  digits[0] = '-';
+  chars(digits + !negative, write_uint(digits + 1, magnitude));
+}
+
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(uint64_t x) {
-  simdjson_indeterminate char number_buffer[24];
-  chars(number_buffer + 1, write_uint(number_buffer + 1, x));
+  if (simdjson_unlikely(buffer.remaining() < 20)) {
+    return append_integer_slow(x, false);
+  }
+  buffer.set_end(write_uint(buffer.reserve(20), x));
 }
 
 template <class formatter>
 simdjson_inline void base_formatter<formatter>::number(int64_t x) {
-  simdjson_indeterminate char number_buffer[24];
   // 0 - uint64_t(x) is the magnitude, also for INT64_MIN.
-  char *end = write_uint(number_buffer + 1, x < 0 ? 0 - uint64_t(x) : uint64_t(x));
-  number_buffer[0] = '-';
-  chars(number_buffer + (x >= 0), end);
+  const uint64_t magnitude = x < 0 ? 0 - uint64_t(x) : uint64_t(x);
+  if (simdjson_unlikely(buffer.remaining() < 21)) {
+    return append_integer_slow(magnitude, x < 0);
+  }
+  // Reserve space for the optional sign and the 20 bytes write_uint requires.
+  char *out = buffer.reserve(21);
+  *out = '-';
+  buffer.set_end(write_uint(out + (x < 0), magnitude));
 }
 
 template <class formatter>
@@ -16134,23 +16170,12 @@ inline std::string fractured_json_string(std::string_view json_str,
 #define SIMDJSON_IMPLEMENTATION_ICELAKE ((SIMDJSON_IS_X86_64) && (SIMDJSON_AVX512_ALLOWED) && (SIMDJSON_COMPILER_SUPPORTS_VBMI2))
 #endif
 
-#ifdef _MSC_VER
-// To see why  (__BMI__) && (__PCLMUL__) && (__LZCNT__) are not part of this next line, see
-// https://github.com/simdjson/simdjson/issues/1247
-#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI2__))
+// Test every AVX-512 extension in the target region of simdjson/icelake/begin.h. Visual Studio does
+// not define all of these macros, so this is always 0 there: the kernel is selected at runtime.
+#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI__) && (__AVX512VBMI2__))
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 1
 #else
 #define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 0
-#endif
-
-#else
-
-#if ((SIMDJSON_IMPLEMENTATION_ICELAKE) && (__AVX2__) && (__BMI__) && (__PCLMUL__) && (__LZCNT__) && (__AVX512F__) && (__AVX512DQ__) && (__AVX512CD__) && (__AVX512BW__) && (__AVX512VL__) && (__AVX512VBMI2__))
-#define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 1
-#else
-#define SIMDJSON_CAN_ALWAYS_RUN_ICELAKE 0
-#endif
-
 #endif
 
 // Default Haswell to on if this is x86-64. Even if we're not compiled for it, it could be selected
@@ -16408,6 +16433,7 @@ enum instruction_set {
   RVV_VLS = 0x100000,
   SVE = 0x200000,
   SVE2 = 0x400000,
+  AVX512VBMI = 0x800000,
 };
 
 } // namespace internal
@@ -17412,7 +17438,7 @@ public:
   simdjson_inline implementation() : simdjson::implementation(
       "icelake",
       "Intel/AMD AVX512",
-      internal::instruction_set::AVX2 | internal::instruction_set::PCLMULQDQ | internal::instruction_set::BMI1 | internal::instruction_set::BMI2 | internal::instruction_set::AVX512F | internal::instruction_set::AVX512DQ | internal::instruction_set::AVX512CD | internal::instruction_set::AVX512BW | internal::instruction_set::AVX512VL | internal::instruction_set::AVX512VBMI2
+      internal::instruction_set::AVX2 | internal::instruction_set::PCLMULQDQ | internal::instruction_set::BMI1 | internal::instruction_set::BMI2 | internal::instruction_set::AVX512F | internal::instruction_set::AVX512DQ | internal::instruction_set::AVX512CD | internal::instruction_set::AVX512BW | internal::instruction_set::AVX512VL | internal::instruction_set::AVX512VBMI | internal::instruction_set::AVX512VBMI2
   ) {}
   simdjson_warn_unused error_code create_dom_parser_implementation(
     size_t capacity,
@@ -19768,8 +19794,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -19780,15 +19806,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -20062,10 +20103,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -20080,6 +20120,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -20090,7 +20134,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -20839,7 +20883,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -21102,30 +21146,83 @@ simdjson_inline int trailing_zeroes(uint64_t input_num) {
 
 /* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
 /* amalgamation skipped (editor-only): #include "simdjson/fallback/base.h" */
+/* amalgamation skipped (editor-only): #include "simdjson/fallback/bitmanipulation.h" */
 /* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+#include <cstring>
+#ifdef SIMDJSON_IS_X86_64
+#include <emmintrin.h>
+#endif // SIMDJSON_IS_X86_64
 
 namespace simdjson {
 namespace fallback {
 namespace {
 
+#ifndef SIMDJSON_IS_X86_64
+// Return the value of the eight bytes at src with the first byte least significant.
+simdjson_inline uint64_t load_bytes_le(const uint8_t *src) {
+  uint64_t v;
+  std::memcpy(&v, src, sizeof(v));
+#if SIMDJSON_IS_BIG_ENDIAN
+  v = ((v & 0x00000000000000FFULL) << 56) |
+      ((v & 0x000000000000FF00ULL) << 40) |
+      ((v & 0x0000000000FF0000ULL) << 24) |
+      ((v & 0x00000000FF000000ULL) << 8) |
+      ((v & 0x000000FF00000000ULL) >> 8) |
+      ((v & 0x0000FF0000000000ULL) >> 24) |
+      ((v & 0x00FF000000000000ULL) >> 40) |
+      ((v & 0xFF00000000000000ULL) >> 56);
+#endif
+  return v;
+}
+
+// Set the high bit of each byte in v that equals c. A byte above a match may be
+// flagged by mistake, but the lowest flag is always exact.
+simdjson_inline uint64_t equal_byte_high_bits(uint64_t v, uint8_t c) {
+  v ^= 0x0101010101010101ULL * c;
+  return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
+}
+
+// Pack the high bits of the eight bytes in v into the low eight bits.
+simdjson_inline uint32_t compact_high_bits(uint64_t v) {
+  return uint32_t((((v >> 7) & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56);
+}
+
+#endif // SIMDJSON_IS_X86_64
+
 // Holds backslashes and quotes locations.
 struct backslash_and_quote {
 public:
-  static constexpr uint32_t BYTES_PROCESSED = 1;
+  static constexpr uint32_t BYTES_PROCESSED = 16;
   simdjson_inline backslash_and_quote copy_and_find(const uint8_t *src, uint8_t *dst);
 
-  simdjson_inline bool has_quote_first() { return c == '"'; }
-  simdjson_inline bool has_backslash() { return c == '\\'; }
-  simdjson_inline int quote_index() { return c == '"' ? 0 : 1; }
-  simdjson_inline int backslash_index() { return c == '\\' ? 0 : 1; }
+  simdjson_inline bool has_quote_first() { return ((bs_bits - 1) & quote_bits) != 0; }
+  simdjson_inline bool has_backslash() { return ((quote_bits - 1) & bs_bits) != 0; }
+  simdjson_inline int quote_index() { return trailing_zeroes(quote_bits); }
+  simdjson_inline int backslash_index() { return trailing_zeroes(bs_bits); }
 
-  uint8_t c;
+  uint32_t bs_bits;
+  uint32_t quote_bits;
 }; // struct backslash_and_quote
 
 simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uint8_t *src, uint8_t *dst) {
   // store to dest unconditionally - we can overwrite the bits we don't like later
-  dst[0] = src[0];
-  return { src[0] };
+#ifdef SIMDJSON_IS_X86_64
+  // Every x64 processor has SSE2. On-Demand uses this kernel in default x64 builds.
+  const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+  _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), v);
+  const uint32_t bs = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))));
+  const uint32_t quote = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('"'))));
+#else
+  std::memcpy(dst, src, BYTES_PROCESSED);
+  const uint64_t lo = load_bytes_le(src);
+  const uint64_t hi = load_bytes_le(src + 8);
+  const uint32_t bs = compact_high_bits(equal_byte_high_bits(lo, '\\')) |
+                      (compact_high_bits(equal_byte_high_bits(hi, '\\')) << 8);
+  const uint32_t quote = compact_high_bits(equal_byte_high_bits(lo, '"')) |
+                         (compact_high_bits(equal_byte_high_bits(hi, '"')) << 8);
+#endif // SIMDJSON_IS_X86_64
+  return { bs, quote };
 }
 
 
@@ -22461,8 +22558,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -22473,15 +22570,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -22755,10 +22867,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -22773,6 +22884,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -22783,7 +22898,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -23532,7 +23647,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -25646,8 +25761,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -25658,15 +25773,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -25940,10 +26070,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -25958,6 +26087,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -25968,7 +26101,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -26717,7 +26850,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -28813,8 +28946,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -28825,15 +28958,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -29107,10 +29255,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -29125,6 +29272,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -29135,7 +29286,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -29884,7 +30035,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -32101,8 +32252,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -32113,15 +32264,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -32395,10 +32561,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -32413,6 +32578,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -32423,7 +32592,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -33172,7 +33341,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -35725,8 +35894,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -35737,15 +35906,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -36019,10 +36203,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -36037,6 +36220,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -36047,7 +36234,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -36796,7 +36983,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -38841,8 +39028,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -38853,15 +39040,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -39135,10 +39337,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -39153,6 +39354,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -39163,7 +39368,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -39912,7 +40117,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -41927,8 +42132,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -41939,15 +42144,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -42221,10 +42441,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -42239,6 +42458,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -42249,7 +42472,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -42998,7 +43221,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -45053,8 +45276,8 @@ simdjson_inline bool is_digit(const uint8_t c) {
 }
 
 // Consumes a run of digits into i, eight at a time while eight are available,
-// then four, then one at a time. Overflow is deliberate: the caller counts the
-// digits and falls back when there are too many for a 64-bit mantissa.
+// then the remaining 0 to 7 at once. Overflow is deliberate: the caller counts
+// the digits and falls back when there are too many for a 64-bit mantissa.
 //
 // Long runs of digits are what a float-heavy document is made of: the fraction
 // of a binary64 printed to full precision is 15 to 17 digits, and reading those
@@ -45065,15 +45288,30 @@ SIMDJSON_NO_SANITIZE_UNDEFINED
 simdjson_inline void parse_fraction_digits(const uint8_t *&p, uint64_t &i) {
 #ifdef SIMDJSON_SWAR_NUMBER_PARSING
 #if SIMDJSON_SWAR_NUMBER_PARSING
-  while (is_made_of_eight_digits_fast(p)) {
+  // The multiplier for appending 0 to 7 digits to an accumulator.
+  static constexpr uint64_t POW10[8] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
+  // mark_non_digits() finds the first non-digit in an 8-byte word (up to 7
+  // bytes beyond the digits, which SIMDJSON_PADDING covers), so the remainder
+  // needs no per-digit loop. The 4 to 7 digit remainder is the common case
+  // once the blocks of eight are gone: 15 fraction digits leave 7, and 17
+  // leave 1 after two blocks.
+  uint64_t val;
+  std::memcpy(&val, p, 8);
+  for (;;) {
+    const uint64_t non_digits = mark_non_digits(val);
+    if (non_digits != 0) {
+      const size_t count = size_t(trailing_zeroes(non_digits)) / 8;
+      if (count != 0) {
+        // Move the digits to the top; the zero bytes shifted in are leading zeros.
+        i = i * POW10[count] + internal::parse_eight_digits_swar(val << (64 - 8 * count));
+        p += count;
+      }
+      return;
+    }
     i = i * 100000000 + parse_eight_digits_unrolled(p);
     p += 8;
-  }
-  // A 4 to 7 digit remainder is the common case once the blocks of eight are
-  // gone: 15 fraction digits leave 7, and 17 leave 1 after two blocks.
-  if (is_made_of_four_digits_fast(p)) {
-    i = i * 10000 + parse_four_digits_unrolled(p);
-    p += 4;
+    std::memcpy(&val, p, 8);
   }
 #endif // SIMDJSON_SWAR_NUMBER_PARSING
 #endif // #ifdef SIMDJSON_SWAR_NUMBER_PARSING
@@ -45347,10 +45585,9 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
   uint64_t i = 0;
   while (parse_digit(*p, i)) { p++; }
 
-  // If there were no digits, or if the integer starts with 0 and has more than one digit, it's an error.
   // Optimization note: size_t is expected to be unsigned.
   size_t digit_count = size_t(p - start_digits);
-  if (digit_count == 0 || ('0' == *start_digits && digit_count > 1)) {
+  if (digit_count == 0) {
 
 #if SIMDJSON_ENABLE_NAN_INF
     // By this point, we know that our input does not begin with a digit. We will attempt
@@ -45365,6 +45602,10 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 
     return INVALID_NUMBER(src);
   }
+  // Leading zero must be solo before '.', 'e'/'E', or end of number.
+  if ('0' == *start_digits && digit_count > 1) {
+    return INVALID_NUMBER(src);
+  }
 
   //
   // Handle floats if there is a . or e (or both)
@@ -45375,7 +45616,7 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
     is_float = true;
     ++p;
     SIMDJSON_TRY( parse_decimal_after_separator(src, p, i, exponent) );
-    digit_count = int(p - start_digits); // used later to guard against overflows
+    digit_count = size_t(p - start_digits); // used later to guard against overflows
   }
   if (('e' == *p) || ('E' == *p)) {
     is_float = true;
@@ -46124,7 +46365,7 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
 
 } // namespace numberparsing
 
-inline std::ostream& operator<<(std::ostream& out, number_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, number_type type) {
     switch (type) {
         case number_type::signed_integer: out << "integer in [-9223372036854775808,9223372036854775808)"; break;
         case number_type::unsigned_integer: out << "unsigned integer in [9223372036854775808,18446744073709551616)"; break;
@@ -46468,7 +46709,9 @@ inline constexpr detail::skip_deserializing_tag skip_deserializing{};
 
 // Usage: [[= simdjson::skip_serializing_if<simdjson::is_none>]] std::optional<int> x;
 // The predicate is called with the member value; when it returns true, the key
-// is omitted from the output.
+// is omitted from the output. When SIMDJSON_EXCEPTIONS is off the predicate
+// must not throw: it is called from a noexcept function, and an exception
+// terminates the program. When exceptions are on, a throw reaches the caller.
 template <auto Predicate>
 inline constexpr detail::skip_serializing_if_t<Predicate> skip_serializing_if{};
 
@@ -48133,6 +48376,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -49008,16 +49252,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -50432,30 +50695,83 @@ simdjson_inline int trailing_zeroes(uint64_t input_num) {
 
 /* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
 /* amalgamation skipped (editor-only): #include "simdjson/fallback/base.h" */
+/* amalgamation skipped (editor-only): #include "simdjson/fallback/bitmanipulation.h" */
 /* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+#include <cstring>
+#ifdef SIMDJSON_IS_X86_64
+#include <emmintrin.h>
+#endif // SIMDJSON_IS_X86_64
 
 namespace simdjson {
 namespace fallback {
 namespace {
 
+#ifndef SIMDJSON_IS_X86_64
+// Return the value of the eight bytes at src with the first byte least significant.
+simdjson_inline uint64_t load_bytes_le(const uint8_t *src) {
+  uint64_t v;
+  std::memcpy(&v, src, sizeof(v));
+#if SIMDJSON_IS_BIG_ENDIAN
+  v = ((v & 0x00000000000000FFULL) << 56) |
+      ((v & 0x000000000000FF00ULL) << 40) |
+      ((v & 0x0000000000FF0000ULL) << 24) |
+      ((v & 0x00000000FF000000ULL) << 8) |
+      ((v & 0x000000FF00000000ULL) >> 8) |
+      ((v & 0x0000FF0000000000ULL) >> 24) |
+      ((v & 0x00FF000000000000ULL) >> 40) |
+      ((v & 0xFF00000000000000ULL) >> 56);
+#endif
+  return v;
+}
+
+// Set the high bit of each byte in v that equals c. A byte above a match may be
+// flagged by mistake, but the lowest flag is always exact.
+simdjson_inline uint64_t equal_byte_high_bits(uint64_t v, uint8_t c) {
+  v ^= 0x0101010101010101ULL * c;
+  return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
+}
+
+// Pack the high bits of the eight bytes in v into the low eight bits.
+simdjson_inline uint32_t compact_high_bits(uint64_t v) {
+  return uint32_t((((v >> 7) & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56);
+}
+
+#endif // SIMDJSON_IS_X86_64
+
 // Holds backslashes and quotes locations.
 struct backslash_and_quote {
 public:
-  static constexpr uint32_t BYTES_PROCESSED = 1;
+  static constexpr uint32_t BYTES_PROCESSED = 16;
   simdjson_inline backslash_and_quote copy_and_find(const uint8_t *src, uint8_t *dst);
 
-  simdjson_inline bool has_quote_first() { return c == '"'; }
-  simdjson_inline bool has_backslash() { return c == '\\'; }
-  simdjson_inline int quote_index() { return c == '"' ? 0 : 1; }
-  simdjson_inline int backslash_index() { return c == '\\' ? 0 : 1; }
+  simdjson_inline bool has_quote_first() { return ((bs_bits - 1) & quote_bits) != 0; }
+  simdjson_inline bool has_backslash() { return ((quote_bits - 1) & bs_bits) != 0; }
+  simdjson_inline int quote_index() { return trailing_zeroes(quote_bits); }
+  simdjson_inline int backslash_index() { return trailing_zeroes(bs_bits); }
 
-  uint8_t c;
+  uint32_t bs_bits;
+  uint32_t quote_bits;
 }; // struct backslash_and_quote
 
 simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uint8_t *src, uint8_t *dst) {
   // store to dest unconditionally - we can overwrite the bits we don't like later
-  dst[0] = src[0];
-  return { src[0] };
+#ifdef SIMDJSON_IS_X86_64
+  // Every x64 processor has SSE2. On-Demand uses this kernel in default x64 builds.
+  const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+  _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), v);
+  const uint32_t bs = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))));
+  const uint32_t quote = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('"'))));
+#else
+  std::memcpy(dst, src, BYTES_PROCESSED);
+  const uint64_t lo = load_bytes_le(src);
+  const uint64_t hi = load_bytes_le(src + 8);
+  const uint32_t bs = compact_high_bits(equal_byte_high_bits(lo, '\\')) |
+                      (compact_high_bits(equal_byte_high_bits(hi, '\\')) << 8);
+  const uint32_t quote = compact_high_bits(equal_byte_high_bits(lo, '"')) |
+                         (compact_high_bits(equal_byte_high_bits(hi, '"')) << 8);
+#endif // SIMDJSON_IS_X86_64
+  return { bs, quote };
 }
 
 
@@ -51029,6 +51345,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -51904,16 +52221,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -54417,6 +54753,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -55292,16 +55629,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -57787,6 +58143,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -58662,16 +59019,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -61278,6 +61654,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -62153,16 +62530,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -65105,6 +65501,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -65980,16 +66377,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -68390,6 +68806,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -69265,16 +69682,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -71706,6 +72142,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -72581,16 +73018,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -75041,6 +75497,7 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
 
 #include <charconv>
 #include <cstring>
+#include <exception>
 #include <meta>
 #include <memory>
 #include <optional>
@@ -75916,16 +76373,35 @@ simdjson_warn_unused error_code to_json(const Z &z, std::string &s, size_t initi
     // resize_and_overwrite (serializer.hpp).
     (void)initial_capacity;
     const size_t bound = bound_detail::size_bound(z) + unchecked_slack;
+#if SIMDJSON_EXCEPTIONS
+    // A skip_serializing_if predicate may throw, but resize_and_overwrite
+    // requires its operation not to throw: leave s empty, then rethrow.
+    std::exception_ptr failure;
+    auto write = [&z, &failure](char *p) noexcept {
+      try {
+        unchecked_writer w(p);
+        atom(w, z);
+        return size_t(w.cursor() - p);
+      } catch (...) {
+        failure = std::current_exception();
+        return size_t(0);
+      }
+    };
+#else
     auto write = [&z](char *p) noexcept {
       unchecked_writer w(p);
       atom(w, z);
       return size_t(w.cursor() - p);
     };
+#endif
 #if defined(__cpp_lib_string_resize_and_overwrite) && __cpp_lib_string_resize_and_overwrite >= 202110L
     s.resize_and_overwrite(bound, [&write](char *p, size_t) noexcept { return write(p); });
 #else
     s.resize(bound);
     s.resize(write(s.data()));
+#endif
+#if SIMDJSON_EXCEPTIONS
+    if (failure) { std::rethrow_exception(failure); }
 #endif
     return SUCCESS;
   } else {
@@ -79268,6 +79744,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -80783,7 +81262,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -81034,7 +81513,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -82328,6 +82807,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -83061,7 +83543,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -83232,7 +83714,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -83414,7 +83896,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -83543,7 +84025,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -86026,7 +86508,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -86160,7 +86642,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -86493,7 +86975,9 @@ inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::object&
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::array> x);
@@ -87410,66 +87894,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(arm64::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<arm64::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, arm64::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -87487,9 +87911,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -87511,9 +87932,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         arm64::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -89762,7 +90180,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -90146,7 +90564,7 @@ simdjson_inline error_code simdjson_result<arm64::ondemand::document>::for_each_
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<arm64::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<arm64::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -90295,7 +90713,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -90644,7 +91062,7 @@ simdjson_inline error_code simdjson_result<arm64::ondemand::document_reference>:
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<arm64::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<arm64::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -92024,8 +92442,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -92805,7 +93227,7 @@ namespace simdjson {
 namespace arm64 {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -93621,7 +94043,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -94965,7 +95387,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -96484,18 +96906,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::document& x) noexcept {
+namespace arm64 {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace arm64
+
+inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::document& x) noexcept {
+  return arm64::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::document_reference& x) noexcept {
+  return arm64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::value& x) noexcept {
@@ -96531,117 +96986,60 @@ inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::value& 
 }
 
 inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return arm64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(arm64::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return arm64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return arm64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return arm64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return arm64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return arm64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<arm64::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return arm64::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace arm64 { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::arm64::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::arm64::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::arm64::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -96651,41 +97049,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::arm64::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::arm64::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::arm64::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::arm64::ondemand
@@ -97498,30 +97864,83 @@ simdjson_inline int trailing_zeroes(uint64_t input_num) {
 
 /* amalgamation skipped (editor-only): #ifndef SIMDJSON_CONDITIONAL_INCLUDE */
 /* amalgamation skipped (editor-only): #include "simdjson/fallback/base.h" */
+/* amalgamation skipped (editor-only): #include "simdjson/fallback/bitmanipulation.h" */
 /* amalgamation skipped (editor-only): #endif // SIMDJSON_CONDITIONAL_INCLUDE */
+
+#include <cstring>
+#ifdef SIMDJSON_IS_X86_64
+#include <emmintrin.h>
+#endif // SIMDJSON_IS_X86_64
 
 namespace simdjson {
 namespace fallback {
 namespace {
 
+#ifndef SIMDJSON_IS_X86_64
+// Return the value of the eight bytes at src with the first byte least significant.
+simdjson_inline uint64_t load_bytes_le(const uint8_t *src) {
+  uint64_t v;
+  std::memcpy(&v, src, sizeof(v));
+#if SIMDJSON_IS_BIG_ENDIAN
+  v = ((v & 0x00000000000000FFULL) << 56) |
+      ((v & 0x000000000000FF00ULL) << 40) |
+      ((v & 0x0000000000FF0000ULL) << 24) |
+      ((v & 0x00000000FF000000ULL) << 8) |
+      ((v & 0x000000FF00000000ULL) >> 8) |
+      ((v & 0x0000FF0000000000ULL) >> 24) |
+      ((v & 0x00FF000000000000ULL) >> 40) |
+      ((v & 0xFF00000000000000ULL) >> 56);
+#endif
+  return v;
+}
+
+// Set the high bit of each byte in v that equals c. A byte above a match may be
+// flagged by mistake, but the lowest flag is always exact.
+simdjson_inline uint64_t equal_byte_high_bits(uint64_t v, uint8_t c) {
+  v ^= 0x0101010101010101ULL * c;
+  return (v - 0x0101010101010101ULL) & ~v & 0x8080808080808080ULL;
+}
+
+// Pack the high bits of the eight bytes in v into the low eight bits.
+simdjson_inline uint32_t compact_high_bits(uint64_t v) {
+  return uint32_t((((v >> 7) & 0x0101010101010101ULL) * 0x0102040810204080ULL) >> 56);
+}
+
+#endif // SIMDJSON_IS_X86_64
+
 // Holds backslashes and quotes locations.
 struct backslash_and_quote {
 public:
-  static constexpr uint32_t BYTES_PROCESSED = 1;
+  static constexpr uint32_t BYTES_PROCESSED = 16;
   simdjson_inline backslash_and_quote copy_and_find(const uint8_t *src, uint8_t *dst);
 
-  simdjson_inline bool has_quote_first() { return c == '"'; }
-  simdjson_inline bool has_backslash() { return c == '\\'; }
-  simdjson_inline int quote_index() { return c == '"' ? 0 : 1; }
-  simdjson_inline int backslash_index() { return c == '\\' ? 0 : 1; }
+  simdjson_inline bool has_quote_first() { return ((bs_bits - 1) & quote_bits) != 0; }
+  simdjson_inline bool has_backslash() { return ((quote_bits - 1) & bs_bits) != 0; }
+  simdjson_inline int quote_index() { return trailing_zeroes(quote_bits); }
+  simdjson_inline int backslash_index() { return trailing_zeroes(bs_bits); }
 
-  uint8_t c;
+  uint32_t bs_bits;
+  uint32_t quote_bits;
 }; // struct backslash_and_quote
 
 simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uint8_t *src, uint8_t *dst) {
   // store to dest unconditionally - we can overwrite the bits we don't like later
-  dst[0] = src[0];
-  return { src[0] };
+#ifdef SIMDJSON_IS_X86_64
+  // Every x64 processor has SSE2. On-Demand uses this kernel in default x64 builds.
+  const __m128i v = _mm_loadu_si128(reinterpret_cast<const __m128i *>(src));
+  _mm_storeu_si128(reinterpret_cast<__m128i *>(dst), v);
+  const uint32_t bs = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('\\'))));
+  const uint32_t quote = uint32_t(_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_set1_epi8('"'))));
+#else
+  std::memcpy(dst, src, BYTES_PROCESSED);
+  const uint64_t lo = load_bytes_le(src);
+  const uint64_t hi = load_bytes_le(src + 8);
+  const uint32_t bs = compact_high_bits(equal_byte_high_bits(lo, '\\')) |
+                      (compact_high_bits(equal_byte_high_bits(hi, '\\')) << 8);
+  const uint32_t quote = compact_high_bits(equal_byte_high_bits(lo, '"')) |
+                         (compact_high_bits(equal_byte_high_bits(hi, '"')) << 8);
+#endif // SIMDJSON_IS_X86_64
+  return { bs, quote };
 }
 
 
@@ -98697,6 +99116,9 @@ public:
    *
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
+   *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
    *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
@@ -100213,7 +100635,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -100464,7 +100886,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -101758,6 +102180,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -102491,7 +102916,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -102662,7 +103087,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -102844,7 +103269,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -102973,7 +103398,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -105456,7 +105881,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -105590,7 +106015,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -105923,7 +106348,9 @@ inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::obje
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::array> x);
@@ -106840,66 +107267,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(fallback::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<fallback::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, fallback::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -106917,9 +107284,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -106941,9 +107305,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         fallback::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -109192,7 +109553,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -109576,7 +109937,7 @@ simdjson_inline error_code simdjson_result<fallback::ondemand::document>::for_ea
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<fallback::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<fallback::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -109725,7 +110086,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -110074,7 +110435,7 @@ simdjson_inline error_code simdjson_result<fallback::ondemand::document_referenc
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<fallback::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<fallback::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -111454,8 +111815,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -112235,7 +112600,7 @@ namespace simdjson {
 namespace fallback {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -113051,7 +113416,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -114395,7 +114760,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -115914,18 +116279,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::document& x) noexcept {
+namespace fallback {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace fallback
+
+inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::document& x) noexcept {
+  return fallback::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::document_reference& x) noexcept {
+  return fallback::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::value& x) noexcept {
@@ -115961,117 +116359,60 @@ inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::valu
 }
 
 inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return fallback::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(fallback::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return fallback::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return fallback::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return fallback::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return fallback::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return fallback::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<fallback::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return fallback::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace fallback { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::fallback::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::fallback::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::fallback::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -116081,41 +116422,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::fallback::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::fallback::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::fallback::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::fallback::ondemand
@@ -118620,6 +118929,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -120135,7 +120447,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -120386,7 +120698,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -121680,6 +121992,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -122413,7 +122728,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -122584,7 +122899,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -122766,7 +123081,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -122895,7 +123210,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -125378,7 +125693,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -125512,7 +125827,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -125845,7 +126160,9 @@ inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::objec
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::array> x);
@@ -126762,66 +127079,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(haswell::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<haswell::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, haswell::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -126839,9 +127096,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -126863,9 +127117,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         haswell::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -129114,7 +129365,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -129498,7 +129749,7 @@ simdjson_inline error_code simdjson_result<haswell::ondemand::document>::for_eac
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<haswell::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<haswell::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -129647,7 +129898,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -129996,7 +130247,7 @@ simdjson_inline error_code simdjson_result<haswell::ondemand::document_reference
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<haswell::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<haswell::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -131376,8 +131627,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -132157,7 +132412,7 @@ namespace simdjson {
 namespace haswell {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -132973,7 +133228,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -134317,7 +134572,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -135836,18 +136091,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::document& x) noexcept {
+namespace haswell {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace haswell
+
+inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::document& x) noexcept {
+  return haswell::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::document_reference& x) noexcept {
+  return haswell::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::value& x) noexcept {
@@ -135883,117 +136171,60 @@ inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::value
 }
 
 inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return haswell::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(haswell::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return haswell::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return haswell::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return haswell::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return haswell::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return haswell::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<haswell::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return haswell::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace haswell { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::haswell::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::haswell::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::haswell::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -136003,41 +136234,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::haswell::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::haswell::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::haswell::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::haswell::ondemand
@@ -138524,6 +138723,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -140039,7 +140241,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -140290,7 +140492,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -141584,6 +141786,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -142317,7 +142522,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -142488,7 +142693,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -142670,7 +142875,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -142799,7 +143004,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -145282,7 +145487,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -145416,7 +145621,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -145749,7 +145954,9 @@ inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::objec
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::array> x);
@@ -146666,66 +146873,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(icelake::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<icelake::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, icelake::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -146743,9 +146890,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -146767,9 +146911,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         icelake::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -149018,7 +149159,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -149402,7 +149543,7 @@ simdjson_inline error_code simdjson_result<icelake::ondemand::document>::for_eac
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<icelake::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<icelake::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -149551,7 +149692,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -149900,7 +150041,7 @@ simdjson_inline error_code simdjson_result<icelake::ondemand::document_reference
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<icelake::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<icelake::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -151280,8 +151421,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -152061,7 +152206,7 @@ namespace simdjson {
 namespace icelake {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -152877,7 +153022,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -154221,7 +154366,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -155740,18 +155885,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::document& x) noexcept {
+namespace icelake {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace icelake
+
+inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::document& x) noexcept {
+  return icelake::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::document_reference& x) noexcept {
+  return icelake::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::value& x) noexcept {
@@ -155787,117 +155965,60 @@ inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::value
 }
 
 inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return icelake::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(icelake::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return icelake::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return icelake::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return icelake::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return icelake::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return icelake::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<icelake::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return icelake::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace icelake { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::icelake::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::icelake::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::icelake::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -155907,41 +156028,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::icelake::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::icelake::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::icelake::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::icelake::ondemand
@@ -158549,6 +158638,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -160064,7 +160156,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -160315,7 +160407,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -161609,6 +161701,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -162342,7 +162437,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -162513,7 +162608,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -162695,7 +162790,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -162824,7 +162919,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -165307,7 +165402,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -165441,7 +165536,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -165774,7 +165869,9 @@ inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::object&
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::array> x);
@@ -166691,66 +166788,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(ppc64::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<ppc64::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, ppc64::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -166768,9 +166805,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -166792,9 +166826,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         ppc64::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -169043,7 +169074,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -169427,7 +169458,7 @@ simdjson_inline error_code simdjson_result<ppc64::ondemand::document>::for_each_
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<ppc64::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<ppc64::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -169576,7 +169607,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -169925,7 +169956,7 @@ simdjson_inline error_code simdjson_result<ppc64::ondemand::document_reference>:
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<ppc64::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<ppc64::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -171305,8 +171336,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -172086,7 +172121,7 @@ namespace simdjson {
 namespace ppc64 {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -172902,7 +172937,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -174246,7 +174281,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -175765,18 +175800,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::document& x) noexcept {
+namespace ppc64 {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace ppc64
+
+inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::document& x) noexcept {
+  return ppc64::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::document_reference& x) noexcept {
+  return ppc64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::value& x) noexcept {
@@ -175812,117 +175880,60 @@ inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::value& 
 }
 
 inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return ppc64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(ppc64::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return ppc64::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return ppc64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return ppc64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return ppc64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return ppc64::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<ppc64::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return ppc64::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace ppc64 { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::ppc64::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::ppc64::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::ppc64::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -175932,41 +175943,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::ppc64::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::ppc64::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::ppc64::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::ppc64::ondemand
@@ -178910,6 +178889,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -180425,7 +180407,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -180676,7 +180658,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -181970,6 +181952,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -182703,7 +182688,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -182874,7 +182859,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -183056,7 +183041,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -183185,7 +183170,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -185668,7 +185653,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -185802,7 +185787,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -186135,7 +186120,9 @@ inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::obje
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::array> x);
@@ -187052,66 +187039,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(westmere::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<westmere::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, westmere::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -187129,9 +187056,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -187153,9 +187077,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         westmere::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -189404,7 +189325,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -189788,7 +189709,7 @@ simdjson_inline error_code simdjson_result<westmere::ondemand::document>::for_ea
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<westmere::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<westmere::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -189937,7 +189858,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -190286,7 +190207,7 @@ simdjson_inline error_code simdjson_result<westmere::ondemand::document_referenc
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<westmere::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<westmere::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -191666,8 +191587,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -192447,7 +192372,7 @@ namespace simdjson {
 namespace westmere {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -193263,7 +193188,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -194607,7 +194532,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -196126,18 +196051,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::document& x) noexcept {
+namespace westmere {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace westmere
+
+inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::document& x) noexcept {
+  return westmere::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::document_reference& x) noexcept {
+  return westmere::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::value& x) noexcept {
@@ -196173,117 +196131,60 @@ inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::valu
 }
 
 inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return westmere::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(westmere::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return westmere::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return westmere::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return westmere::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return westmere::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return westmere::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<westmere::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return westmere::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace westmere { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::westmere::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::westmere::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::westmere::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -196293,41 +196194,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::westmere::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::westmere::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::westmere::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::westmere::ondemand
@@ -198729,6 +198598,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -200244,7 +200116,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -200495,7 +200367,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -201789,6 +201661,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -202522,7 +202397,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -202693,7 +202568,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -202875,7 +202750,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -203004,7 +202879,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -205487,7 +205362,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -205621,7 +205496,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -205954,7 +205829,9 @@ inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::object& x
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::array> x);
@@ -206871,66 +206748,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(lsx::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<lsx::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, lsx::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -206948,9 +206765,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -206972,9 +206786,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         lsx::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -209223,7 +209034,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -209607,7 +209418,7 @@ simdjson_inline error_code simdjson_result<lsx::ondemand::document>::for_each_at
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<lsx::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<lsx::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -209756,7 +209567,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -210105,7 +209916,7 @@ simdjson_inline error_code simdjson_result<lsx::ondemand::document_reference>::f
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<lsx::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<lsx::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -211485,8 +211296,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -212266,7 +212081,7 @@ namespace simdjson {
 namespace lsx {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -213082,7 +212897,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -214426,7 +214241,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -215945,18 +215760,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::document& x) noexcept {
+namespace lsx {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace lsx
+
+inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::document& x) noexcept {
+  return lsx::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::document_reference& x) noexcept {
+  return lsx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::value& x) noexcept {
@@ -215992,117 +215840,60 @@ inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::value& x)
 }
 
 inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return lsx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(lsx::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return lsx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lsx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lsx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lsx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lsx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lsx::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lsx::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace lsx { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lsx::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lsx::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lsx::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -216112,41 +215903,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::lsx::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lsx::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lsx::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::lsx::ondemand
@@ -218579,6 +218338,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -220094,7 +219856,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -220345,7 +220107,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -221639,6 +221401,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -222372,7 +222137,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -222543,7 +222308,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -222725,7 +222490,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -222854,7 +222619,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -225337,7 +225102,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -225471,7 +225236,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -225804,7 +225569,9 @@ inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::object& 
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::array> x);
@@ -226721,66 +226488,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(lasx::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<lasx::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, lasx::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -226798,9 +226505,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -226822,9 +226526,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         lasx::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -229073,7 +228774,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -229457,7 +229158,7 @@ simdjson_inline error_code simdjson_result<lasx::ondemand::document>::for_each_a
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<lasx::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<lasx::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -229606,7 +229307,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -229955,7 +229656,7 @@ simdjson_inline error_code simdjson_result<lasx::ondemand::document_reference>::
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<lasx::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<lasx::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -231335,8 +231036,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -232116,7 +231821,7 @@ namespace simdjson {
 namespace lasx {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -232932,7 +232637,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -234276,7 +233981,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -235795,18 +235500,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::document& x) noexcept {
+namespace lasx {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace lasx
+
+inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::document& x) noexcept {
+  return lasx::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::document_reference& x) noexcept {
+  return lasx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::value& x) noexcept {
@@ -235842,117 +235580,60 @@ inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::value& x
 }
 
 inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return lasx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(lasx::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return lasx::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lasx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lasx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lasx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lasx::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<lasx::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return lasx::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace lasx { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lasx::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lasx::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lasx::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -235962,41 +235643,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::lasx::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::lasx::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::lasx::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::lasx::ondemand
@@ -238448,6 +238097,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -239963,7 +239615,7 @@ protected:
  * @param out The output stream.
  * @param type The json_type.
  */
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept;
+inline std::ostream& operator<<(std::ostream& out, json_type type);
 
 #if SIMDJSON_EXCEPTIONS
 /**
@@ -240214,7 +239866,7 @@ private:
   friend struct simdjson_result<raw_json_string>;
 };
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &) noexcept;
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &, const raw_json_string &);
 
 /**
  * Comparisons between raw_json_string and std::string_view instances are potentially unsafe: the user is responsible
@@ -241508,6 +241160,9 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
+   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
+   * the program ends with std::terminate.
+   *
    * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
    */
   template <typename string_type>
@@ -242241,7 +241896,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 protected:
   /**
@@ -242412,7 +242067,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
   simdjson_inline operator document&() const noexcept;
 #if SIMDJSON_EXCEPTIONS
@@ -242594,7 +242249,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -242723,7 +242378,7 @@ public:
 #if SIMDJSON_STATIC_REFLECTION
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 };
 
@@ -245206,7 +244861,7 @@ public:
    */
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) & noexcept;
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) &;
 #endif // SIMDJSON_STATIC_REFLECTION
 #endif // SIMDJSON_SUPPORTS_CONCEPTS
 protected:
@@ -245340,7 +244995,7 @@ public:
   // TODO: move this code into object-inl.h
   template<constevalutil::fixed_string... FieldNames, typename T>
     requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) noexcept {
+  simdjson_warn_unused simdjson_inline error_code extract_into(T& out) {
     if (error()) { return error(); }
     return first.extract_into<FieldNames...>(out);
   }
@@ -245673,7 +245328,9 @@ inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::objec
  * validate the content.
  */
 inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::array& x) noexcept;
+inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::document_reference& x) noexcept;
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::document> x);
+inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::document_reference> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::value> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::object> x);
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::array> x);
@@ -246590,66 +246247,6 @@ simdjson_warn_unused simdjson_inline error_code handle_missing_fields(
   return SUCCESS;
 }
 
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept();
-
-// True when the annotations used to read member `mem` cannot throw: the
-// deserialize function of its with<Adapter> annotation and its default_from
-// factory, if any, are noexcept, and so are those of the structures found in its
-// type. extract_into is noexcept and requires it.
-template <auto mem, typename... Visiting>
-consteval bool member_hooks_are_noexcept() {
-  using M = typename [: std::meta::type_of(mem) :];
-  constexpr std::meta::info with_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t);
-  constexpr std::meta::info default_from_type = simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::default_from_t);
-  bool hooks_noexcept = true;
-  constexpr bool adapter_deserializes = [] {
-    if constexpr (with_type != std::meta::info{}) {
-      using adapter = typename [: with_type :]::adapter;
-      return requires(rvv_vls::ondemand::value &v, M &m) { adapter::deserialize(v, m); };
-    }
-    return false;
-  }();
-  if constexpr (adapter_deserializes) {
-    hooks_noexcept = noexcept([: with_type :]::adapter::deserialize(
-        std::declval<rvv_vls::ondemand::value &>(), std::declval<M &>()));
-  } else {
-    hooks_noexcept = type_hooks_are_noexcept<std::remove_cvref_t<M>, Visiting...>();
-  }
-  if constexpr (default_from_type != std::meta::info{}) {
-    hooks_noexcept = hooks_noexcept && noexcept([: default_from_type :]::factory());
-  }
-  return hooks_noexcept;
-}
-
-// member_hooks_are_noexcept for every member read by get<T>(), looking through
-// optionals, smart pointers, maps and containers. A structure with a noexcept
-// tag_invoke is not read member by member. Visiting lists the types being
-// searched, so that the search terminates.
-template <typename T, typename... Visiting>
-consteval bool type_hooks_are_noexcept() {
-  if constexpr ((std::is_same_v<T, Visiting> || ...) || !std::is_class_v<T> || is_builtin_deserializable_v<T>) {
-    return true;
-  } else if constexpr (concepts::optional_type<T> || concepts::smart_pointer<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<decltype(*std::declval<T &>())>, T, Visiting...>();
-  } else if constexpr (concepts::string_view_keyed_map<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::mapped_type>, T, Visiting...>();
-  } else if constexpr (concepts::appendable_containers<T>) {
-    // Not necessarily a range: e.g., std::queue and std::stack.
-    return type_hooks_are_noexcept<std::remove_cvref_t<typename T::value_type>, T, Visiting...>();
-  } else if constexpr (concepts::container_but_not_string<T>) {
-    return type_hooks_are_noexcept<std::remove_cvref_t<std::ranges::range_value_t<T>>, T, Visiting...>();
-  } else if constexpr (user_defined_type<T> && !nothrow_custom_deserializable<T, rvv_vls::ondemand::value>) {
-    bool hooks_noexcept = true;
-    template for (constexpr auto path : std::define_static_array(eligible_fields(^^T))) {
-      hooks_noexcept = hooks_noexcept && member_hooks_are_noexcept<[: path :]::leaf, T, Visiting...>();
-    }
-    return hooks_noexcept;
-  } else {
-    return true;
-  }
-}
-
 // extract_into: deserialize the members of `out` requested by FieldNames, or
 // all of them when All, looking up their keys in `source` (a document or an
 // object). Requesting a flattened member requests all of its members; they are
@@ -246667,9 +246264,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
         SIMDJSON_TRY((extract_members<All || requested.found, FieldNames...>(source, out.[:mem:])));
       } else if constexpr (!All && requested.found && !has_default<mem>() && accepted_keys_of(mem).size() == 1
                            && simdjson::detail::annotation_of_template(mem, ^^simdjson::detail::with_t) == std::meta::info{}) {
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         constexpr std::string_view key{requested.key};
         if constexpr (concepts::optional_type<decltype(out.[:mem:])>) {
           // For optional fields, a missing key is not an error
@@ -246691,9 +246285,6 @@ simdjson_warn_unused simdjson_inline error_code extract_members(Source &source, 
       } else if constexpr (All || requested.found) {
         // A member with a default, an alias or a with<Adapter> annotation, or a
         // member of a requested flattened member: read it as get() would.
-        static_assert(member_hooks_are_noexcept<mem>(),
-                      "extract_into is noexcept: the deserialize function of a with<Adapter> annotation "
-                      "and a default_from factory must be noexcept");
         rvv_vls::ondemand::value field_value;
         error_code error = NO_SUCH_FIELD;
         template for (constexpr const char *key : std::define_static_array(accepted_keys_of(mem))) {
@@ -248942,7 +248533,7 @@ simdjson_inline error_code document::for_each_at_path_with_wildcard(std::string_
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -249326,7 +248917,7 @@ simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document>::for_eac
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -249475,7 +249066,7 @@ simdjson_inline document_reference::operator document&() const noexcept { return
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code document_reference::extract_into(T& out) & {
   return doc->extract_into<FieldNames...>(out);
 }
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -249824,7 +249415,7 @@ simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document_reference
 #if SIMDJSON_STATIC_REFLECTION
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document_reference>::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code simdjson_result<rvv_vls::ondemand::document_reference>::extract_into(T& out) & {
   if (error()) { return error(); }
   return first.extract_into<FieldNames...>(out);
 }
@@ -251204,8 +250795,12 @@ simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len
 }
 
 simdjson_inline bool json_iterator::has_backslash(const uint8_t *src, size_t len) noexcept {
+#if SIMDJSON_IMPLEMENTATION_IS(fallback) && !defined(SIMDJSON_IS_X86_64)
+  return has_backslash<backslash_and_quote>(src, len, std::false_type());
+#else
   constexpr size_t STEP = backslash_and_quote::BYTES_PROCESSED;
   return has_backslash<backslash_and_quote>(src, len, std::integral_constant<bool, STEP >= 16 && STEP <= 64>());
+#endif
 }
 
 // Counts the decimal digits at p. It may read up to seven bytes past them.
@@ -251985,7 +251580,7 @@ namespace simdjson {
 namespace rvv_vls {
 namespace ondemand {
 
-inline std::ostream& operator<<(std::ostream& out, json_type type) noexcept {
+inline std::ostream& operator<<(std::ostream& out, json_type type) {
     switch (type) {
         case json_type::array: out << "array"; break;
         case json_type::object: out << "object"; break;
@@ -252801,7 +252396,7 @@ simdjson_inline void object::set_locked(bool _locked) noexcept {
 
 template<constevalutil::fixed_string... FieldNames, typename T>
   requires(std::is_class_v<T> && (sizeof...(FieldNames) > 0))
-simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & noexcept {
+simdjson_warn_unused simdjson_inline error_code object::extract_into(T& out) & {
   static_assert(simdjson::detail::requested_json_keys_match_members<FieldNames...>(^^T, true),
                 "extract_into: a requested field name does not match exactly one member of T (after rename, alias and skip)");
 
@@ -254145,7 +253740,7 @@ simdjson_inline simdjson_warn_unused simdjson_result<std::string_view> raw_json_
   return iter.unescape_wobbly(*this);
 }
 
-simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) noexcept {
+simdjson_unused simdjson_inline std::ostream &operator<<(std::ostream &out, const raw_json_string &str) {
   bool in_escape = false;
   const char *s = str.raw();
   while (true) {
@@ -255664,18 +255259,51 @@ inline std::string_view trim(const std::string_view str) noexcept {
 }
 
 
-inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::document& x) noexcept {
+namespace rvv_vls {
+namespace ondemand {
+namespace details {
+
+// The raw JSON of a document, object or array, without surrounding white space.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> trimmed_raw_json(T &x) noexcept {
   std::string_view v;
   auto error = x.raw_json().get(v);
-  if(error) {return error; }
+  if(error) { return error; }
   return trim(v);
 }
 
-inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::document_reference& x) noexcept {
+// Forwards to to_json_string when the result holds a value.
+template <class T>
+simdjson_inline simdjson_result<std::string_view> result_to_json_string(simdjson_result<T> &x) noexcept {
+  T value;
+  auto error = std::move(x).get(value);
+  if(error) { return error; }
+  return simdjson::to_json_string(value);
+}
+
+// Writes the raw JSON of x. On error, throws or, without exceptions, writes the error.
+template <class T>
+simdjson_inline std::ostream& write_raw_json(std::ostream& out, T& x) {
   std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  auto error = simdjson::to_json_string(x).get(v);
+  if(error == simdjson::SUCCESS) { return (out << v); }
+#if SIMDJSON_EXCEPTIONS
+  throw simdjson::simdjson_error(error);
+#else
+  return (out << error);
+#endif
+}
+
+} // namespace details
+} // namespace ondemand
+} // namespace rvv_vls
+
+inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::document& x) noexcept {
+  return rvv_vls::ondemand::details::trimmed_raw_json(x);
+}
+
+inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::document_reference& x) noexcept {
+  return rvv_vls::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::value& x) noexcept {
@@ -255711,117 +255339,60 @@ inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::value
 }
 
 inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::object& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return rvv_vls::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(rvv_vls::ondemand::array& x) noexcept {
-  std::string_view v;
-  auto error = x.raw_json().get(v);
-  if(error) {return error; }
-  return trim(v);
+  return rvv_vls::ondemand::details::trimmed_raw_json(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::document> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return rvv_vls::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::document_reference> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return rvv_vls::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::value> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return rvv_vls::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::object> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return rvv_vls::ondemand::details::result_to_json_string(x);
 }
 
 inline simdjson_result<std::string_view> to_json_string(simdjson_result<rvv_vls::ondemand::array> x) {
-  if (x.error()) { return x.error(); }
-  return to_json_string(x.value_unsafe());
+  return rvv_vls::ondemand::details::result_to_json_string(x);
 }
 } // namespace simdjson
 
 namespace simdjson { namespace rvv_vls { namespace ondemand {
 
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
+inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::value value) {
+  return details::write_raw_json(out, value);
 }
+inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::array value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::document& value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::object value) {
+  return details::write_raw_json(out, value);
+}
+inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::document_reference& value) {
+  return details::write_raw_json(out, value);
+}
+
+#if SIMDJSON_EXCEPTIONS
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::rvv_vls::ondemand::value> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::value x) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(x).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::rvv_vls::ondemand::array> x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::array value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::document_reference& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
 }
 inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::rvv_vls::ondemand::document>&& x) {
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
@@ -255831,41 +255402,9 @@ inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<sim
   if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
 }
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::document& value)  {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
-}
-#endif
-
-#if SIMDJSON_EXCEPTIONS
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    throw simdjson::simdjson_error(error);
-  }
-}
-inline std::ostream& operator<<(std::ostream& out,  simdjson::simdjson_result<simdjson::rvv_vls::ondemand::object> x) {
-  if (x.error()) { throw  simdjson::simdjson_error(x.error()); }
+inline std::ostream& operator<<(std::ostream& out, simdjson::simdjson_result<simdjson::rvv_vls::ondemand::object> x) {
+  if (x.error()) { throw simdjson::simdjson_error(x.error()); }
   return (out << x.value());
-}
-#else
-inline std::ostream& operator<<(std::ostream& out, simdjson::rvv_vls::ondemand::object value) {
-  std::string_view v;
-  auto error = simdjson::to_json_string(value).get(v);
-  if(error == simdjson::SUCCESS) {
-    return (out << v);
-  } else {
-    return (out << error);
-  }
 }
 #endif
 }}} // namespace simdjson::rvv_vls::ondemand
@@ -257715,7 +257254,7 @@ consteval auto operator ""_json() {
 /* skipped duplicate #include "simdjson/compile_time_json.h" */
 /* including simdjson/internal/fast_float.h: #include "simdjson/internal/fast_float.h" */
 /* begin file simdjson/internal/fast_float.h */
-// Vendored from fast_float v8.2.10, generated by tools/vendor_fast_float.sh.
+// Vendored from fast_float v9.0.2, generated by tools/vendor_fast_float.sh.
 // Do not edit by hand; re-run the script to update.
 //
 //   https://github.com/fastfloat/fast_float
@@ -257729,10 +257268,11 @@ consteval auto operator ""_json() {
 //     path cannot offer because it relies on memcpy and __uint128_t (see
 //     compile_time_json-inl.h).
 //
-// Two edits are applied by the script. Every fast_float name is rewritten so
+// Three edits are applied by the script. Every fast_float name is rewritten so
 // that this copy cannot collide with a copy of fast_float that the surrounding
 // program includes for itself: namespace fast_float -> simdjson_fast_float,
-// FASTFLOAT_* -> SIMDJSON_FASTFLOAT_*, fastfloat_* -> simdjson_fastfloat_*. And
+// FASTFLOAT_* -> SIMDJSON_FASTFLOAT_*, fastfloat_* -> simdjson_fastfloat_*. The
+// raw pragmas that ignore a diagnostic become SIMDJSON_DISABLE_GCC_WARNING. And
 // the accented letters in the attribution comments below are folded to ASCII,
 // to keep the tree ASCII-only; no disrespect to the people named is intended.
 // simdjson_fast_float by Daniel Lemire
@@ -257898,9 +257438,9 @@ consteval auto operator ""_json() {
 #endif
 #endif
 
-#define SIMDJSON_FASTFLOAT_VERSION_MAJOR 8
-#define SIMDJSON_FASTFLOAT_VERSION_MINOR 2
-#define SIMDJSON_FASTFLOAT_VERSION_PATCH 10
+#define SIMDJSON_FASTFLOAT_VERSION_MAJOR 9
+#define SIMDJSON_FASTFLOAT_VERSION_MINOR 0
+#define SIMDJSON_FASTFLOAT_VERSION_PATCH 2
 
 #define SIMDJSON_FASTFLOAT_STRINGIZE_IMPL(x) #x
 #define SIMDJSON_FASTFLOAT_STRINGIZE(x) SIMDJSON_FASTFLOAT_STRINGIZE_IMPL(x)
@@ -257921,6 +257461,8 @@ enum class chars_format : uint64_t;
 namespace detail {
 constexpr chars_format basic_json_fmt = chars_format(1 << 5);
 constexpr chars_format basic_fortran_fmt = chars_format(1 << 6);
+constexpr chars_format basic_javascript_fmt = chars_format(1 << 9);
+constexpr chars_format basic_javascript_sloppy_fmt = chars_format(1 << 10);
 } // namespace detail
 
 enum class chars_format : uint64_t {
@@ -257936,6 +257478,54 @@ enum class chars_format : uint64_t {
   general = fixed | scientific,
   allow_leading_plus = 1 << 7,
   skip_white_space = 1 << 8,
+  // ECMAScript DecimalLiteral (strict mode):
+  // https://tc39.es/ecma262/#prod-DecimalLiteral
+  // Like JSON, the integer part must not have leading zeros ("01" is
+  // rejected), but unlike JSON the integer part may be empty (".5") and the
+  // fractional part may be empty ("5.", "5.e3"). A leading minus sign is
+  // accepted, and a leading plus sign with allow_leading_plus.
+  javascript =
+      uint64_t(detail::basic_javascript_fmt) | fixed | scientific | no_infnan,
+  // ECMAScript DecimalLiteral in sloppy mode, which adds Annex B's
+  // NonOctalDecimalIntegerLiteral: a leading zero is accepted when one of
+  // the digits is 8 or 9 ("08.5" is 8.5). A leading zero followed only by
+  // octal digits is a LegacyOctalIntegerLiteral ("0775"): it is not a
+  // decimal number, so it is rejected with legacy_octal_integer_part and the
+  // caller may parse it in base 8.
+  // https://tc39.es/ecma262/#sec-additional-syntax-numeric-literals
+  javascript_sloppy = uint64_t(detail::basic_javascript_fmt) |
+                      uint64_t(detail::basic_javascript_sloppy_fmt) | fixed |
+                      scientific | no_infnan,
+};
+
+// Performance hints, passed as a template argument, e.g.,
+//   simdjson_fast_float::from_chars<simdjson_fast_float::performance_hints::short_numbers>(
+//       first, last, value);
+// They tell the parser what to expect from the input, or from the program, so
+// that it can parse faster. Combine them with |.
+enum class performance_hints : uint64_t {
+  none = 0,
+  // The sign is hard to predict (e.g., gains and losses), so it is handled
+  // without a branch. The results do not change. Without the hint,
+  // predictable signs (e.g., all positive) are parsed faster. The JSON and
+  // JavaScript formats ignore it.
+  unpredictable_sign = 1 << 0,
+  // The floating-point rounding mode is always the default (round to
+  // nearest), so it is not checked. The results are wrong if the program
+  // parses while another rounding mode is set (see fesetround).
+  assume_round_to_nearest = 1 << 1,
+  // The numbers are short, at most 8 characters (sign and decimal point
+  // included), such as 12.5 or -3.75, and their shapes vary unpredictably
+  // (length, position of the decimal point). Each number must be given alone:
+  // the range [first, last) holds just the number. Such numbers are then
+  // parsed with a few bitwise operations, without branches that depend on
+  // their shape. Do not use it when the numbers have predictable shapes (e.g.,
+  // mostly 0, 1.0 and 0.75 in a regular pattern): the usual parser is then
+  // faster. Inputs that cannot start a number (e.g., "auto") are rejected at
+  // once; other inputs are parsed as usual, only a bit more slowly. The
+  // results do not change. Only for char inputs and the float and double
+  // types; the JSON and JavaScript formats ignore it.
+  short_numbers = 1 << 2,
 };
 
 template <typename UC> struct from_chars_result_t {
@@ -258079,6 +257669,55 @@ using parse_options = parse_options_t<char>;
 #define simdjson_fastfloat_really_inline inline __attribute__((always_inline))
 #endif
 
+// Opposite of simdjson_fastfloat_really_inline. Used for a rare, format-specific variant
+// of a force-inlined function, so that its body does not land in the frame of
+// every caller that will never execute it.
+#ifdef SIMDJSON_FASTFLOAT_VISUAL_STUDIO
+#define simdjson_fastfloat_never_inline __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define simdjson_fastfloat_never_inline __attribute__((noinline))
+#else
+#define simdjson_fastfloat_never_inline
+#endif
+
+// C++26 (P2795R5) and -ftrivial-auto-var-init zero-fill local variables that
+// have no initializer. SIMDJSON_FASTFLOAT_INDETERMINATE opts a local out of that. Use
+// it only on buffers that the code writes before it reads them.
+#if defined(__has_cpp_attribute) && __cplusplus > 202302L
+#if __has_cpp_attribute(indeterminate)
+#define SIMDJSON_FASTFLOAT_INDETERMINATE [[indeterminate]]
+#endif
+#endif
+#if !defined(SIMDJSON_FASTFLOAT_INDETERMINATE) && defined(__has_attribute)
+#if __has_attribute(uninitialized)
+#define SIMDJSON_FASTFLOAT_INDETERMINATE __attribute__((uninitialized))
+#endif
+#endif
+#ifndef SIMDJSON_FASTFLOAT_INDETERMINATE
+#define SIMDJSON_FASTFLOAT_INDETERMINATE
+#endif
+
+// simdjson_fastfloat_really_inline under clang only, a no-op elsewhere. Clang declines
+// to inline the parser into its callers, so the parser instantiation with a
+// compile-time format (from_chars_fixed_format) must force the one thin
+// forwarder between it and the parser body. GCC inlines the chain on its own,
+// and forcing it there changes its inlining order for the worse.
+#ifdef __clang__
+#define simdjson_fastfloat_clang_really_inline simdjson_fastfloat_really_inline
+#else
+#define simdjson_fastfloat_clang_really_inline
+#endif
+
+// simdjson_fastfloat_unlikely under clang only, a plain condition elsewhere. Clang
+// if-converts rare checks into chains of conditional moves that every
+// conversion executes; the hint keeps them as branches. GCC already emits
+// branches there, and the hint only reorders its blocks, for the worse.
+#ifdef __clang__
+#define simdjson_fastfloat_clang_unlikely(x) simdjson_fastfloat_unlikely(x)
+#else
+#define simdjson_fastfloat_clang_unlikely(x) (x)
+#endif
+
 // Branch-probability hint marking the rare slow-path branches as cold, so the
 // optimizer keeps the out-of-line slow-path re-parse off the hot path (and does
 // not duplicate the force-inlined hot scanner into the caller, which bloated
@@ -258107,16 +257746,12 @@ using parse_options = parse_options_t<char>;
 
 #ifndef SIMDJSON_FASTFLOAT_ASSERT
 #define SIMDJSON_FASTFLOAT_ASSERT(x)                                                    \
-  {                                                                            \
-    static_cast<void>(x);                                                      \
-  }
+  { static_cast<void>(x); }
 #endif
 
 #ifndef SIMDJSON_FASTFLOAT_DEBUG_ASSERT
 #define SIMDJSON_FASTFLOAT_DEBUG_ASSERT(x)                                              \
-  {                                                                            \
-    static_cast<void>(x);                                                      \
-  }
+  { static_cast<void>(x); }
 #endif
 
 // rust style `try!()` macro, or `?` operator
@@ -258180,147 +257815,22 @@ struct is_supported_char_type
                              > {
 };
 
-template <typename UC>
-inline SIMDJSON_FASTFLOAT_CONSTEXPR14 bool
-simdjson_fastfloat_strncasecmp3(UC const *actual_mixedcase,
-                       UC const *expected_lowercase) {
-  uint64_t mask{0};
-  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 1) { mask = 0x2020202020202020; }
-  else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 2) {
-    mask = 0x0020002000200020;
-  }
-  else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 4) {
-    mask = 0x0000002000000020;
-  }
-  else {
-    return false;
-  }
-
-  uint64_t val1{0}, val2{0};
-  if (cpp20_and_in_constexpr()) {
-    for (size_t i = 0; i < 3; i++) {
-      if ((actual_mixedcase[i] | 32) != expected_lowercase[i]) {
-        return false;
-      }
-    }
-    return true;
-  } else {
-    SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 1 || sizeof(UC) == 2) {
-      ::memcpy(&val1, actual_mixedcase, 3 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase, 3 * sizeof(UC));
-      val1 |= mask;
-      val2 |= mask;
-      return val1 == val2;
-    }
-    else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 4) {
-      ::memcpy(&val1, actual_mixedcase, 2 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase, 2 * sizeof(UC));
-      val1 |= mask;
-      if (val1 != val2) {
-        return false;
-      }
-      return (actual_mixedcase[2] | 32) == (expected_lowercase[2]);
-    }
-    else {
-      return false;
-    }
-  }
-}
-
-template <typename UC>
-inline SIMDJSON_FASTFLOAT_CONSTEXPR14 bool
-simdjson_fastfloat_strncasecmp5(UC const *actual_mixedcase,
-                       UC const *expected_lowercase) {
-  uint64_t mask{0};
-  uint64_t val1{0}, val2{0};
-  if (cpp20_and_in_constexpr()) {
-    for (size_t i = 0; i < 5; i++) {
-      if ((actual_mixedcase[i] | 32) != expected_lowercase[i]) {
-        return false;
-      }
-    }
-    return true;
-  } else {
-    SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 1) {
-      mask = 0x2020202020202020;
-      ::memcpy(&val1, actual_mixedcase, 5 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase, 5 * sizeof(UC));
-      val1 |= mask;
-      val2 |= mask;
-      return val1 == val2;
-    }
-    else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 2) {
-      mask = 0x0020002000200020;
-      ::memcpy(&val1, actual_mixedcase, 4 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase, 4 * sizeof(UC));
-      val1 |= mask;
-      if (val1 != val2) {
-        return false;
-      }
-      return (actual_mixedcase[4] | 32) == (expected_lowercase[4]);
-    }
-    else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 4) {
-      mask = 0x0000002000000020;
-      ::memcpy(&val1, actual_mixedcase, 2 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase, 2 * sizeof(UC));
-      val1 |= mask;
-      if (val1 != val2) {
-        return false;
-      }
-      ::memcpy(&val1, actual_mixedcase + 2, 2 * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase + 2, 2 * sizeof(UC));
-      val1 |= mask;
-      if (val1 != val2) {
-        return false;
-      }
-      return (actual_mixedcase[4] | 32) == (expected_lowercase[4]);
-    }
-    else {
-      return false;
-    }
-  }
-}
-
-// Compares two ASCII strings in a case insensitive manner.
+// Compares two ASCII strings in a case insensitive manner. The expected
+// string is lowercase ASCII, so OR-ing 0x20 into each actual character maps
+// 'A'..'Z' onto 'a'..'z' and leaves everything else mismatched. The lengths
+// used are tiny constants (3 and 5), so the compiler unrolls this loop; keep
+// it small so that the (rarely executed) inf/nan path does not bloat the hot
+// parser it is inlined into.
 template <typename UC>
 inline SIMDJSON_FASTFLOAT_CONSTEXPR14 bool
 simdjson_fastfloat_strncasecmp(UC const *actual_mixedcase, UC const *expected_lowercase,
                       size_t length) {
-  uint64_t mask{0};
-  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 1) { mask = 0x2020202020202020; }
-  else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 2) {
-    mask = 0x0020002000200020;
-  }
-  else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(sizeof(UC) == 4) {
-    mask = 0x0000002000000020;
-  }
-  else {
-    return false;
-  }
-
-  if (cpp20_and_in_constexpr()) {
-    for (size_t i = 0; i < length; i++) {
-      if ((actual_mixedcase[i] | 32) != expected_lowercase[i]) {
-        return false;
-      }
+  for (size_t i = 0; i < length; ++i) {
+    if ((actual_mixedcase[i] | 32) != expected_lowercase[i]) {
+      return false;
     }
-    return true;
-  } else {
-    uint64_t val1{0}, val2{0};
-    size_t sz{8 / (sizeof(UC))};
-    for (size_t i = 0; i < length; i += sz) {
-      val1 = val2 = 0;
-      sz = sz < (length - i) ? sz : length - i;
-      ::memcpy(&val1, actual_mixedcase + i, sz * sizeof(UC));
-      ::memcpy(&val2, expected_lowercase + i, sz * sizeof(UC));
-      val1 |= mask;
-      val2 |= mask;
-      if (val1 != val2) {
-        return false;
-      }
-    }
-    return true;
   }
+  return true;
 }
 
 #ifndef FLT_EVAL_METHOD
@@ -258450,6 +257960,30 @@ countr_zero_32(uint32_t input_num) {
 #endif
 }
 
+/* count trailing zeroes for a non-zero 64-bit integer */
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 int
+countr_zero_64(uint64_t input_num) {
+  assert(input_num != 0);
+  if (cpp20_and_in_constexpr()) {
+    uint32_t const low = uint32_t(input_num);
+    return low != 0 ? countr_zero_generic_32(low)
+                    : 32 + countr_zero_generic_32(uint32_t(input_num >> 32));
+  }
+#ifdef SIMDJSON_FASTFLOAT_VISUAL_STUDIO
+#if defined(_M_X64) || defined(_M_ARM64)
+  unsigned long trailing_zero = 0;
+  _BitScanForward64(&trailing_zero, input_num);
+  return static_cast<int>(trailing_zero);
+#else
+  uint32_t const low = uint32_t(input_num);
+  return low != 0 ? countr_zero_32(low)
+                  : 32 + countr_zero_32(uint32_t(input_num >> 32));
+#endif
+#else
+  return __builtin_ctzll(input_num);
+#endif
+}
+
 // slow emulation routine for 32-bit
 simdjson_fastfloat_really_inline constexpr uint64_t emulu(uint32_t x, uint32_t y) {
   return x * static_cast<uint64_t>(y);
@@ -258547,9 +258081,15 @@ template <typename T> struct binary_format : binary_format_lookup_tables<T> {
   static constexpr uint64_t max_mantissa_fast_path(int64_t power);
   static constexpr uint64_t
   max_mantissa_fast_path(); // used when fegetround() == FE_TONEAREST
+  static constexpr bool fast_path_can_overflow();
+  static constexpr bool subnormal_ties_possible();
   static constexpr int largest_power_of_ten();
   static constexpr int smallest_power_of_ten();
   static constexpr T exact_power_of_ten(int64_t power);
+  // Returns -10^power if negative is true, and 10^power otherwise, for
+  // 0 <= power <= max_exponent_fast_path(). Selecting the sign by indexing
+  // avoids a branch on the sign, which is often unpredictable.
+  static constexpr T signed_exact_power_of_ten(int64_t power, bool negative);
   static constexpr size_t max_digits();
   static constexpr equiv_uint exponent_mask();
   static constexpr equiv_uint mantissa_mask();
@@ -258557,9 +258097,14 @@ template <typename T> struct binary_format : binary_format_lookup_tables<T> {
 };
 
 template <typename U> struct binary_format_lookup_tables<double, U> {
+  // The exact powers of ten, then their negations (see
+  // signed_exact_power_of_ten).
   static constexpr double powers_of_ten[] = {
-      1e0,  1e1,  1e2,  1e3,  1e4,  1e5,  1e6,  1e7,  1e8,  1e9,  1e10, 1e11,
-      1e12, 1e13, 1e14, 1e15, 1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22};
+      1e0,   1e1,   1e2,   1e3,   1e4,   1e5,   1e6,   1e7,   1e8,   1e9,
+      1e10,  1e11,  1e12,  1e13,  1e14,  1e15,  1e16,  1e17,  1e18,  1e19,
+      1e20,  1e21,  1e22,  -1e0,  -1e1,  -1e2,  -1e3,  -1e4,  -1e5,  -1e6,
+      -1e7,  -1e8,  -1e9,  -1e10, -1e11, -1e12, -1e13, -1e14, -1e15, -1e16,
+      -1e17, -1e18, -1e19, -1e20, -1e21, -1e22};
 
   // Largest integer value v so that (5**index * v) <= 1<<53.
   // 0x20000000000000 == 1 << 53
@@ -258578,6 +258123,7 @@ template <typename U> struct binary_format_lookup_tables<double, U> {
       0x20000000000000 / (constant_55555 * constant_55555 * 5),
       0x20000000000000 / (constant_55555 * constant_55555 * 5 * 5),
       0x20000000000000 / (constant_55555 * constant_55555 * 5 * 5 * 5),
+      0x20000000000000 / (constant_55555 * constant_55555 * 5 * 5 * 5 * 5),
       0x20000000000000 / (constant_55555 * constant_55555 * constant_55555),
       0x20000000000000 / (constant_55555 * constant_55555 * constant_55555 * 5),
       0x20000000000000 /
@@ -258593,9 +258139,7 @@ template <typename U> struct binary_format_lookup_tables<double, U> {
       0x20000000000000 / (constant_55555 * constant_55555 * constant_55555 *
                           constant_55555 * 5 * 5),
       0x20000000000000 / (constant_55555 * constant_55555 * constant_55555 *
-                          constant_55555 * 5 * 5 * 5),
-      0x20000000000000 / (constant_55555 * constant_55555 * constant_55555 *
-                          constant_55555 * 5 * 5 * 5 * 5)};
+                          constant_55555 * 5 * 5 * 5)};
 };
 
 #if SIMDJSON_FASTFLOAT_DETAIL_MUST_DEFINE_CONSTEXPR_VARIABLE
@@ -258609,8 +258153,10 @@ constexpr uint64_t binary_format_lookup_tables<double, U>::max_mantissa[];
 #endif
 
 template <typename U> struct binary_format_lookup_tables<float, U> {
-  static constexpr float powers_of_ten[] = {1e0f, 1e1f, 1e2f, 1e3f, 1e4f, 1e5f,
-                                            1e6f, 1e7f, 1e8f, 1e9f, 1e10f};
+  static constexpr float powers_of_ten[] = {
+      1e0f,  1e1f,  1e2f,  1e3f,  1e4f,  1e5f,  1e6f,  1e7f,
+      1e8f,  1e9f,  1e10f, -1e0f, -1e1f, -1e2f, -1e3f, -1e4f,
+      -1e5f, -1e6f, -1e7f, -1e8f, -1e9f, -1e10f};
 
   // Largest integer value v so that (5**index * v) <= 1<<24.
   // 0x1000000 == 1<<24
@@ -258734,8 +258280,9 @@ inline constexpr uint64_t binary_format<float>::max_mantissa_fast_path() {
 // credit: Jakub Jelinek
 #ifdef __STDCPP_FLOAT16_T__
 template <typename U> struct binary_format_lookup_tables<std::float16_t, U> {
-  static constexpr std::float16_t powers_of_ten[] = {1e0f16, 1e1f16, 1e2f16,
-                                                     1e3f16, 1e4f16};
+  static constexpr std::float16_t powers_of_ten[] = {
+      1e0f16,  1e1f16,  1e2f16,  1e3f16,  1e4f16,
+      -1e0f16, -1e1f16, -1e2f16, -1e3f16, -1e4f16};
 
   // Largest integer value v so that (5**index * v) <= 1<<11.
   // 0x800 == 1<<11
@@ -258790,6 +258337,15 @@ inline constexpr int binary_format<std::float16_t>::max_exponent_fast_path() {
 }
 
 template <>
+inline constexpr std::float16_t
+binary_format<std::float16_t>::signed_exact_power_of_ten(int64_t power,
+                                                         bool negative) {
+  // Work around clang bug https://godbolt.org/z/zedh7rrhc
+  return static_cast<void>(powers_of_ten[0]),
+         powers_of_ten[power + (negative ? max_exponent_fast_path() + 1 : 0)];
+}
+
+template <>
 inline constexpr int binary_format<std::float16_t>::mantissa_explicit_bits() {
   return 10;
 }
@@ -258812,7 +258368,9 @@ binary_format<std::float16_t>::max_mantissa_fast_path(int64_t power) {
 
 template <>
 inline constexpr int binary_format<std::float16_t>::min_exponent_fast_path() {
-  return 0;
+  // w / 10^k with w <= 2^11 and k <= 4 rounds correctly even when evaluated
+  // in float or double first (checked in script/format_parameters.py).
+  return -4;
 }
 
 template <>
@@ -258824,7 +258382,9 @@ binary_format<std::float16_t>::max_exponent_round_to_even() {
 template <>
 inline constexpr int
 binary_format<std::float16_t>::min_exponent_round_to_even() {
-  return -22;
+  // -22 covers the normal ties; subnormal ties such as
+  // 2^-25 = 298023223876953125e-25 need q = -25 and q = -26.
+  return -26;
 }
 
 template <>
@@ -258848,7 +258408,8 @@ inline constexpr int binary_format<std::float16_t>::largest_power_of_ten() {
 
 template <>
 inline constexpr int binary_format<std::float16_t>::smallest_power_of_ten() {
-  return -27;
+  // (10^19 - 1) * 10^-27 < 2^-25, so any q < -26 rounds to zero.
+  return -26;
 }
 
 template <>
@@ -258860,8 +258421,9 @@ inline constexpr size_t binary_format<std::float16_t>::max_digits() {
 // credit: Jakub Jelinek
 #ifdef __STDCPP_BFLOAT16_T__
 template <typename U> struct binary_format_lookup_tables<std::bfloat16_t, U> {
-  static constexpr std::bfloat16_t powers_of_ten[] = {1e0bf16, 1e1bf16, 1e2bf16,
-                                                      1e3bf16};
+  static constexpr std::bfloat16_t powers_of_ten[] = {
+      1e0bf16,  1e1bf16,  1e2bf16,  1e3bf16,
+      -1e0bf16, -1e1bf16, -1e2bf16, -1e3bf16};
 
   // Largest integer value v so that (5**index * v) <= 1<<8.
   // 0x100 == 1<<8
@@ -258892,6 +258454,15 @@ binary_format<std::bfloat16_t>::exact_power_of_ten(int64_t power) {
 template <>
 inline constexpr int binary_format<std::bfloat16_t>::max_exponent_fast_path() {
   return 3;
+}
+
+template <>
+inline constexpr std::bfloat16_t
+binary_format<std::bfloat16_t>::signed_exact_power_of_ten(int64_t power,
+                                                          bool negative) {
+  // Work around clang bug https://godbolt.org/z/zedh7rrhc
+  return static_cast<void>(powers_of_ten[0]),
+         powers_of_ten[power + (negative ? max_exponent_fast_path() + 1 : 0)];
 }
 
 template <>
@@ -258935,7 +258506,8 @@ binary_format<std::bfloat16_t>::max_mantissa_fast_path(int64_t power) {
 
 template <>
 inline constexpr int binary_format<std::bfloat16_t>::min_exponent_fast_path() {
-  return 0;
+  // Same argument as for std::float16_t (w <= 2^8, k <= 3).
+  return -3;
 }
 
 template <>
@@ -258971,7 +258543,8 @@ inline constexpr int binary_format<std::bfloat16_t>::largest_power_of_ten() {
 
 template <>
 inline constexpr int binary_format<std::bfloat16_t>::smallest_power_of_ten() {
-  return -60;
+  // (10^19 - 1) * 10^-60 < 2^-134, so any q < -59 rounds to zero.
+  return -59;
 }
 
 template <>
@@ -258979,6 +258552,25 @@ inline constexpr size_t binary_format<std::bfloat16_t>::max_digits() {
   return 98;
 }
 #endif // __STDCPP_BFLOAT16_T__
+
+// Whether Clinger's fast path can overflow: only for std::float16_t, where
+// 2^11 * 10^4 > 65504.
+template <typename T>
+inline constexpr bool binary_format<T>::fast_path_can_overflow() {
+  return double(max_mantissa_fast_path()) *
+             double(exact_power_of_ten(max_exponent_fast_path())) >
+         double((std::numeric_limits<T>::max)());
+}
+
+// A subnormal needs w * 10^q < 2^(minimum_exponent() + 1), so q is at most
+// (minimum_exponent() + 1) * log10(2), with 1233/4096 < log10(2). Only
+// std::float16_t has such q in its round-to-even range. We compare
+// 4096 * q with (minimum_exponent() + 1) * 1233 to avoid right-shifting a
+// negative value (implementation-defined before C++20).
+template <typename T>
+inline constexpr bool binary_format<T>::subnormal_ties_possible() {
+  return min_exponent_round_to_even() * 4096 <= (minimum_exponent() + 1) * 1233;
+}
 
 template <>
 inline constexpr uint64_t
@@ -259008,9 +258600,25 @@ binary_format<double>::exact_power_of_ten(int64_t power) {
 }
 
 template <>
+inline constexpr double
+binary_format<double>::signed_exact_power_of_ten(int64_t power, bool negative) {
+  // Work around clang bug https://godbolt.org/z/zedh7rrhc
+  return static_cast<void>(powers_of_ten[0]),
+         powers_of_ten[power + (negative ? max_exponent_fast_path() + 1 : 0)];
+}
+
+template <>
 inline constexpr float binary_format<float>::exact_power_of_ten(int64_t power) {
   // Work around clang bug https://godbolt.org/z/zedh7rrhc
   return static_cast<void>(powers_of_ten[0]), powers_of_ten[power];
+}
+
+template <>
+inline constexpr float
+binary_format<float>::signed_exact_power_of_ten(int64_t power, bool negative) {
+  // Work around clang bug https://godbolt.org/z/zedh7rrhc
+  return static_cast<void>(powers_of_ten[0]),
+         powers_of_ten[power + (negative ? max_exponent_fast_path() + 1 : 0)];
 }
 
 template <> inline constexpr int binary_format<double>::largest_power_of_ten() {
@@ -259091,7 +258699,7 @@ to_float(bool negative, adjusted_mantissa am, T &value) {
 }
 
 template <typename = void> struct space_lut {
-  static constexpr bool value[] = {
+  static constexpr bool value[256] = {
       0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
       0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -259176,7 +258784,7 @@ template <> constexpr char8_t const *str_const_inf<char8_t>() {
 #endif
 
 template <typename = void> struct int_luts {
-  static constexpr uint8_t chdigit[] = {
+  static constexpr uint8_t chdigit[256] = {
       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
@@ -259196,11 +258804,11 @@ template <typename = void> struct int_luts {
       255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
       255};
 
-  static constexpr size_t maxdigits_u64[] = {
+  static constexpr size_t maxdigits_u64[35] = {
       64, 41, 32, 28, 25, 23, 22, 21, 20, 19, 18, 18, 17, 17, 16, 16, 16, 16,
       15, 15, 15, 15, 14, 14, 14, 14, 14, 14, 14, 13, 13, 13, 13, 13, 13};
 
-  static constexpr uint64_t min_safe_u64[] = {
+  static constexpr uint64_t min_safe_u64[35] = {
       9223372036854775808ull,  12157665459056928801ull, 4611686018427387904,
       7450580596923828125,     4738381338321616896,     3909821048582988049,
       9223372036854775808ull,  12157665459056928801ull, 10000000000000000000ull,
@@ -259213,6 +258821,9 @@ template <typename = void> struct int_luts {
       10260628712958602189ull, 15943230000000000000ull, 787662783788549761,
       1152921504606846976,     1667889514952984961,     2386420683693101056,
       3379220508056640625,     4738381338321616896};
+
+  static constexpr uint32_t small_power_of_ten[] = {
+      1, 10, 100, 1000, 10000, 100000, 1000000, 10000000};
 };
 
 #if SIMDJSON_FASTFLOAT_DETAIL_MUST_DEFINE_CONSTEXPR_VARIABLE
@@ -259222,6 +258833,8 @@ template <typename T> constexpr uint8_t int_luts<T>::chdigit[];
 template <typename T> constexpr size_t int_luts<T>::maxdigits_u64[];
 
 template <typename T> constexpr uint64_t int_luts<T>::min_safe_u64[];
+
+template <typename T> constexpr uint32_t int_luts<T>::small_power_of_ten[];
 
 #endif
 
@@ -259328,6 +258941,28 @@ operator|=(chars_format &lhs, chars_format rhs) noexcept {
   return lhs = (lhs | rhs);
 }
 
+constexpr performance_hints operator&(performance_hints lhs,
+                                      performance_hints rhs) noexcept {
+  using int_type = std::underlying_type<performance_hints>::type;
+  return static_cast<performance_hints>(static_cast<int_type>(lhs) &
+                                        static_cast<int_type>(rhs));
+}
+
+constexpr performance_hints operator|(performance_hints lhs,
+                                      performance_hints rhs) noexcept {
+  using int_type = std::underlying_type<performance_hints>::type;
+  return static_cast<performance_hints>(static_cast<int_type>(lhs) |
+                                        static_cast<int_type>(rhs));
+}
+
+namespace detail {
+// Whether hints include hint.
+constexpr bool has_hint(performance_hints hints,
+                        performance_hints hint) noexcept {
+  return uint64_t(hints & hint) != 0;
+}
+} // namespace detail
+
 simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR14 chars_format &
 operator^=(chars_format &lhs, chars_format rhs) noexcept {
   return lhs = (lhs ^ rhs);
@@ -259379,11 +259014,26 @@ namespace simdjson_fast_float {
  * simdjson_fast_float::chars_format::scientific` are set to determine whether we allow
  * the fixed point and scientific notation respectively. The default is
  * `simdjson_fast_float::chars_format::general` which allows both `fixed` and
- * `scientific`.
+ * `scientific`. With `simdjson_fast_float::chars_format::hex`, we parse hexadecimal
+ * floating-point numbers (e.g., "1.8p1" for 3.0) as std::from_chars does: the
+ * "0x" prefix is assumed and must not appear.
  */
 template <typename T, typename UC = char,
           typename = SIMDJSON_FASTFLOAT_ENABLE_IF(is_supported_float_type<T>::value)>
 SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars(UC const *first, UC const *last, T &value,
+           chars_format fmt = chars_format::general) noexcept;
+
+/**
+ * Like from_chars, with performance hints (see `simdjson_fast_float::performance_hints`)
+ * as a template argument:
+ *
+ *   simdjson_fast_float::from_chars<simdjson_fast_float::performance_hints::unpredictable_sign>(
+ *       first, last, value);
+ */
+template <performance_hints Hints, typename T, typename UC = char,
+          typename = SIMDJSON_FASTFLOAT_ENABLE_IF(is_supported_float_type<T>::value)>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars(UC const *first, UC const *last, T &value,
            chars_format fmt = chars_format::general) noexcept;
 
@@ -259393,6 +259043,17 @@ from_chars(UC const *first, UC const *last, T &value,
  */
 template <typename T, typename UC = char>
 SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_advanced(UC const *first, UC const *last, T &value,
+                    parse_options_t<UC> options) noexcept;
+
+/**
+ * Like from_chars_advanced, with performance hints (see
+ * `simdjson_fast_float::performance_hints`) as a template argument. For floating-point
+ * types only.
+ */
+template <performance_hints Hints, typename T, typename UC = char,
+          typename = SIMDJSON_FASTFLOAT_ENABLE_IF(is_supported_float_type<T>::value)>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars_advanced(UC const *first, UC const *last, T &value,
                     parse_options_t<UC> options) noexcept;
 
@@ -259427,6 +259088,35 @@ template <typename T>
 SIMDJSON_FASTFLOAT_CONSTEXPR20
     typename std::enable_if<is_supported_float_type<T>::value, T>::type
     integer_times_pow10(int64_t mantissa, int decimal_exponent) noexcept;
+
+/**
+ * integer_times_pow10 with performance hints (see
+ * `simdjson_fast_float::performance_hints`) as a template argument, for any integer
+ * type up to 64 bits. This one returns a value of type `T`:
+ *
+ *   simdjson_fast_float::integer_times_pow10<float,
+ *       simdjson_fast_float::performance_hints::assume_round_to_nearest>(m, e);
+ */
+template <typename T, performance_hints Hints, typename Int>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<is_supported_float_type<T>::value &&
+                                std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(uint64_t),
+                            T>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept;
+
+/**
+ * Same, returning a double:
+ *
+ *   simdjson_fast_float::integer_times_pow10<
+ *       simdjson_fast_float::performance_hints::assume_round_to_nearest>(m, e);
+ */
+template <performance_hints Hints, typename Int>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(uint64_t),
+                            double>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept;
 
 /**
  * from_chars for integer types.
@@ -259473,7 +259163,13 @@ template <typename UC> simdjson_fastfloat_really_inline constexpr bool has_simd_
 // able to optimize it well.
 template <typename UC>
 simdjson_fastfloat_really_inline constexpr bool is_integer(UC c) noexcept {
-  return static_cast<unsigned>(c - UC('0')) <= 9u;
+  // UC can be signed (wchar_t is a signed int on Linux and macOS), and the
+  // subtraction is then promoted to int and overflows for code units near the
+  // bottom of the range. Subtracting in the unsigned type wraps instead, which
+  // selects the same code units, as ch_to_digit already does.
+  using UnsignedUC = typename std::make_unsigned<UC>::type;
+  return static_cast<UnsignedUC>(static_cast<UnsignedUC>(c) -
+                                 static_cast<UnsignedUC>(UC('0'))) <= 9u;
 }
 
 simdjson_fastfloat_really_inline constexpr uint64_t byteswap(uint64_t val) {
@@ -259588,6 +259284,19 @@ parse_eight_digits_unrolled(uint64_t val) {
   uint64_t const mul2 = 0x0000271000000001; // 1 + (10000ULL << 32)
   val -= 0x3030303030303030;
   val = (val * 10) + (val >> 8); // val = (val * 2561) >> 8;
+  val = (((val & mask) * mul1) + (((val >> 16) & mask) * mul2)) >> 32;
+  return uint32_t(val);
+}
+
+// Same as parse_eight_digits_unrolled(uint64_t), but each byte already holds
+// the value of its digit (0..9) instead of its ASCII code. Zero bytes act as
+// leading zeros.
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR14 uint32_t
+parse_eight_digit_values_unrolled(uint64_t val) {
+  uint64_t const mask = 0x000000FF000000FF;
+  uint64_t const mul1 = 0x000F424000000064; // 100 + (1000000ULL << 32)
+  uint64_t const mul2 = 0x0000271000000001; // 1 + (10000ULL << 32)
+  val = (val * 10) + (val >> 8);            // val = (val * 2561) >> 8;
   val = (((val & mask) * mul1) + (((val >> 16) & mask) * mul2)) >> 32;
   return uint32_t(val);
 }
@@ -259728,7 +259437,7 @@ enum class parse_error {
   missing_integer_after_sign,
   // A sign must be followed by an integer or dot.
   missing_integer_or_dot_after_sign,
-  // [JSON-only] The integer part must not have leading zeros.
+  // [JSON/JavaScript-only] The integer part must not have leading zeros.
   leading_zeros_in_integer_part,
   // [JSON-only] The integer part must have at least one digit.
   no_digits_in_integer_part,
@@ -259739,19 +259448,26 @@ enum class parse_error {
   no_digits_in_mantissa,
   // Scientific notation requires an exponential part.
   missing_exponential_part,
+  // [JavaScript-only, sloppy mode] The integer part is a legacy octal literal
+  // (a leading zero followed by octal digits only), which is not a decimal
+  // number. Parse it in base 8 instead.
+  legacy_octal_integer_part,
 };
 
 template <typename UC> struct parsed_number_string_t {
   int64_t exponent{0};
   uint64_t mantissa{0};
   UC const *lastmatch{nullptr};
+  // The field order matters: placing 'error' next to the booleans avoids
+  // padding, keeping the struct at 64 bytes on 64-bit systems instead of 72.
+  // See https://github.com/fastfloat/simdjson_fast_float/issues/418
+  parse_error error{parse_error::no_error};
   bool negative{false};
   bool valid{false};
   bool too_many_digits{false};
   // contains the range of the significant digits
   span<UC const> integer{};  // non-nullable
   span<UC const> fraction{}; // nullable
-  parse_error error{parse_error::no_error};
 };
 
 using byte_span = span<char const>;
@@ -259767,6 +259483,78 @@ report_parse_error(UC const *p, parse_error error) {
   return answer;
 }
 
+simdjson_fastfloat_really_inline uint64_t read_up_to_eight(char const *p,
+                                                  size_t n) noexcept {
+  if (n >= 4) {
+    return uint64_t(read4_to_u32(p)) |
+           (uint64_t(read4_to_u32(p + n - 4)) << (8 * (n - 4)));
+  }
+  return uint64_t(uint8_t(p[0])) |
+         (uint64_t(uint8_t(p[n / 2])) << (8 * (n / 2))) |
+         (uint64_t(uint8_t(p[n - 1])) << (8 * (n - 1)));
+}
+
+// Parses short inputs such as "-12.5" or "731" in a few bitwise operations,
+// without any branch that depends on the content: the sign, the position of
+// the decimal point and the number of digits are often unpredictable. The input
+// [p, pend) must have between 1 and 8 characters. It must be made only of
+// digits, with at most one decimal point and an optional leading sign, and have
+// at least one digit; otherwise we return false and the caller falls back to
+// the general parser (which handles exponents, errors, infinity, etc.).
+template <typename UC>
+simdjson_fastfloat_really_inline bool
+parse_short_number(UC const *p, UC const *pend, UC decimal_point,
+                   bool allow_plus, uint64_t &mantissa, int64_t &exponent,
+                   bool &negative) noexcept {
+  if (!std::is_same<UC, char>::value) {
+    return false;
+  }
+  uint64_t const ones = 0x0101010101010101;
+  uint64_t const high = 0x8080808080808080;
+  uint32_t const n = uint32_t(pend - p); // in [1, 8]
+  uint64_t const w = read_up_to_eight(reinterpret_cast<char const *>(p), n);
+  // Per byte, the high bit tells us whether it is one of our n characters.
+  uint64_t const in_range = (~uint64_t(0) >> (64 - 8 * n)) & high;
+  // Setting the high bit of each byte prevents borrows between bytes.
+  // Bytes that already have it set, such as 0xB0..0xB9, are not digits.
+  uint64_t const ascii = high & ~w;
+  uint64_t const x = w | high;
+  uint64_t const digits =
+      ((x - 0x30 * ones) & ~(x - 0x3a * ones) & ascii) & in_range;
+  uint64_t const z = w ^ (uint64_t(uint8_t(decimal_point)) * ones);
+  uint64_t const dot = ~(((z & ~high) + ~high) | z) & high & in_range;
+  uint8_t const first = uint8_t(w);
+  bool const has_sign =
+      (first == uint8_t('-')) || (allow_plus && first == uint8_t('+'));
+  // the high bit of the last decimal point (or 0 if there is none)
+  int const lz = leading_zeroes(dot | 1);
+  int const last_dot_bit = 63 - lz;
+  // We need at least one digit, at most one decimal point (once the last
+  // one is shifted to the top bit, no other remains), and nothing else.
+  if (((digits | dot | (uint64_t(has_sign) << 7)) ^ in_range) |
+      ((dot << lz) & 0x7fffffffffffffff) | uint64_t(digits == 0)) {
+    return false;
+  }
+  negative = (first == uint8_t('-'));
+  // We remove the decimal point: the bytes after it move down by one.
+  uint64_t const before_dot = (dot >> 7) - 1; // all ones if there is no dot
+  uint64_t c = (w & before_dot) | ((w >> 8) & ~before_dot);
+  // The sign becomes a leading zero.
+  c ^= uint64_t(has_sign) * (first ^ uint8_t('0'));
+  uint32_t const length = n - uint32_t(dot != 0); // in [1, 8]
+  // The digit values, right-aligned so that the missing leading digits are
+  // zeros: the bytes after the last digit are shifted out.
+  uint64_t d = (c ^ 0x3030303030303030) << (8 * (8 - length));
+  // as in parse_eight_digits_unrolled, after the subtraction of '0'
+  d = (d * 10) + (d >> 8);
+  mantissa = (((d & 0x000000FF000000FF) * (100 + (1000000ULL << 32))) +
+              (((d >> 16) & 0x000000FF000000FF) * (1 + (10000ULL << 32)))) >>
+             32;
+  // minus the number of digits after the decimal point
+  exponent = (dot != 0) ? -int64_t(n - 1 - uint32_t(last_dot_bit) / 8) : 0;
+  return true;
+}
+
 // Assuming that you use no more than 19 digits, this will
 // parse an ASCII string.
 //
@@ -259776,10 +259564,16 @@ report_parse_error(UC const *p, parse_error error) {
 // spans (read only by the rare digit_comp slow path) are not materialized,
 // which keeps the fat parsed_number_string_t off the hot path. The caller
 // re-parses with store_spans=true if the slow path is actually reached.
-template <bool basic_json_fmt, typename UC>
+//
+// branchless_sign is set with performance_hints::unpredictable_sign. It is a
+// template parameter so that the sign skip is chosen at compile time: given an
+// ordinary if, GCC turns the skip back into a branch on the sign.
+template <bool basic_json_fmt, bool basic_javascript_fmt, typename UC,
+          bool branchless_sign = false>
 simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 parsed_number_string_t<UC>
-parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
-                    bool store_spans = true) noexcept {
+parse_number_string_impl(UC const *p, UC const *pend,
+                         parse_options_t<UC> options,
+                         bool store_spans) noexcept {
   chars_format const fmt = detail::adjust_for_feature_macros(options.format);
   UC const decimal_point = options.decimal_point;
 
@@ -259789,8 +259583,20 @@ parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
   // assume p < pend, so dereference without checks;
   answer.negative = (*p == UC('-'));
   // C++17 20.19.3.(7.1) explicitly forbids '+' sign here
-  if ((*p == UC('-')) || (uint64_t(fmt & chars_format::allow_leading_plus) &&
-                          !basic_json_fmt && *p == UC('+'))) {
+  bool const has_sign =
+      (*p == UC('-')) || (uint64_t(fmt & chars_format::allow_leading_plus) &&
+                          !basic_json_fmt && *p == UC('+'));
+  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(branchless_sign && !basic_json_fmt &&
+                           !basic_javascript_fmt) {
+    uint64_t const c =
+        uint64_t(static_cast<typename std::make_unsigned<UC>::type>(*p));
+    uint64_t skip = (((c ^ uint64_t('-')) - 1) >> 63);
+    if (uint64_t(fmt & chars_format::allow_leading_plus)) {
+      skip |= (((c ^ uint64_t('+')) - 1) >> 63);
+    }
+    p += skip;
+  }
+  else if (has_sign) {
     ++p;
     if (p == pend) {
       return report_parse_error<UC>(
@@ -259861,6 +259667,30 @@ parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
                                     parse_error::leading_zeros_in_integer_part);
     }
   }
+  else SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(basic_javascript_fmt) {
+    // ECMAScript DecimalIntegerLiteral is "0" or a non-zero digit followed by
+    // digits: no leading zeros. Unlike JSON, the integer part may be empty
+    // (".5"); the no_digits_in_mantissa check below still rejects ".".
+    if ((digit_count > 1) && (start_digits[0] == UC('0'))) {
+      if (!uint64_t(fmt & detail::basic_javascript_sloppy_fmt)) {
+        return report_parse_error<UC>(
+            start_digits, parse_error::leading_zeros_in_integer_part);
+      }
+      // Sloppy mode (Annex B): a NonOctalDecimalIntegerLiteral has a leading
+      // zero and at least one digit that is 8 or 9 ("08.5" is 8.5). With
+      // octal digits only, it is a LegacyOctalIntegerLiteral ("0775"), which
+      // is not a decimal number: report it so the caller can parse it in
+      // base 8.
+      bool has_non_octal_digit = false;
+      for (UC const *q = start_digits; q != end_of_integer_part; ++q) {
+        has_non_octal_digit |= (*q >= UC('8'));
+      }
+      if (!has_non_octal_digit) {
+        return report_parse_error<UC>(start_digits,
+                                      parse_error::legacy_octal_integer_part);
+      }
+    }
+  }
 
   int64_t exponent = 0;
   bool const has_decimal_point = (p != pend) && (*p == decimal_point);
@@ -259890,6 +259720,11 @@ parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
     }
   }
   else if (digit_count == 0) { // we must have encountered at least one integer!
+    // Without a digit or a dot after the sign, we report the sign.
+    if (has_sign && !has_decimal_point) {
+      return report_parse_error<UC>(
+          start_digits, parse_error::missing_integer_or_dot_after_sign);
+    }
     return report_parse_error<UC>(p, parse_error::no_digits_in_mantissa);
   }
   int64_t exp_number = 0; // explicit exponential part
@@ -259922,9 +259757,14 @@ parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
       // Otherwise, we will be ignoring the 'e'.
       p = location_of_e;
     } else {
+      // We stop accumulating at 2^59: the digits of the significand shift the
+      // exponent by one per digit, so by much less than 2^59 for any string
+      // that fits in memory, and they cannot bring such an exponent back into
+      // range. Stopping earlier would be wrong: a long run of zeros such as
+      // 0.000...0001e300000000 must keep its whole exponent.
       while ((p != pend) && is_integer(*p)) {
         uint8_t digit = uint8_t(*p - UC('0'));
-        if (exp_number < 0x10000000) {
+        if (exp_number < (int64_t(1) << 59)) {
           exp_number = 10 * exp_number + digit;
         }
         ++p;
@@ -260000,6 +259840,82 @@ parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
   return answer;
 }
 
+// Cold instantiation of the parser: the ECMAScript integer-part rule costs two
+// error returns plus the Annex B octal scan, and parse_number_string_impl is
+// force-inlined, so an inlined javascript body would enlarge the frame of every
+// caller that never asks for it. Out of line, it costs those callers nothing.
+template <typename UC>
+simdjson_fastfloat_never_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 parsed_number_string_t<UC>
+parse_number_string_javascript(UC const *p, UC const *pend,
+                               parse_options_t<UC> options,
+                               bool store_spans) noexcept {
+  return parse_number_string_impl<false, true, UC>(p, pend, options,
+                                                   store_spans);
+}
+
+// Public entry point, behaviour unchanged: chars_format::javascript is still
+// honoured, it is just selected here once instead of being re-tested inside the
+// parser loop. Callers that have already ruled the format out (see
+// from_chars_float_advanced) should call parse_number_string_impl directly so
+// that not even this test reaches their hot path.
+template <bool basic_json_fmt, typename UC>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 parsed_number_string_t<UC>
+parse_number_string(UC const *p, UC const *pend, parse_options_t<UC> options,
+                    bool store_spans = true) noexcept {
+  // JSON and JavaScript are mutually exclusive, so only the non-JSON
+  // instantiation has to look at the flag.
+  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(!basic_json_fmt) {
+    // We have to disable -Wc++20-extensions for the [[unlikely]] attribute
+    // See comment for @jwakely at
+    // https://github.com/fastfloat/simdjson_fast_float/pull/387#discussion_r3366943539
+#ifdef __clang__
+#pragma clang diagnostic push
+#if (!defined(__APPLE_CC__) && __clang_major__ >= 10) || (__clang_major__ >= 13)
+SIMDJSON_DISABLE_GCC_WARNING(-Wc++20-extensions)
+#endif
+#endif
+    if simdjson_fastfloat_unlikely (uint64_t(options.format &
+                                    detail::basic_javascript_fmt)) {
+      return parse_number_string_javascript<UC>(p, pend, options, store_spans);
+    }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+  }
+  return parse_number_string_impl<basic_json_fmt, false, UC>(p, pend, options,
+                                                             store_spans);
+}
+
+simdjson_fastfloat_really_inline char const *parse_decimal_digits(char const *p,
+                                                         char const *const pend,
+                                                         uint64_t &i) noexcept {
+  i = 0;
+  if (p == pend) {
+    return p;
+  }
+  size_t const len = size_t(pend - p);
+  uint64_t chunk = len >= 8 ? read8_to_u64(p) : read_up_to_eight(p, len);
+  while (true) {
+    uint64_t const values = chunk - 0x3030303030303030;
+    uint64_t const non_digits =
+        ((chunk + 0x4646464646464646) | values) & 0x8080808080808080;
+    if (non_digits != 0) {
+      uint32_t const n = uint32_t(countr_zero_64(non_digits)) >> 3;
+      i = i * int_luts<>::small_power_of_ten[n] +
+          parse_eight_digit_values_unrolled((values << (56 - 8 * n)) << 8);
+      return p + n;
+    }
+    i = i * 100000000 + parse_eight_digit_values_unrolled(values);
+    p += 8;
+    if (p == pend || !is_integer(*p)) {
+      return p;
+    }
+    size_t const left = size_t(pend - p);
+    chunk = left >= 8 ? read8_to_u64(p)
+                      : (read8_to_u64(pend - 8) >> (56 - 8 * left)) >> 8;
+  }
+}
+
 template <typename T, typename UC>
 simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 parse_int_string(UC const *p, UC const *pend, T &value,
@@ -260024,24 +259940,21 @@ parse_int_string(UC const *p, UC const *pend, T &value,
     answer.ptr = first;
     return answer;
   }
-  if ((*p == UC('-')) ||
-      (uint64_t(fmt & chars_format::allow_leading_plus) && (*p == UC('+')))) {
-    ++p;
+  size_t sign_length = size_t(negative);
+  if (uint64_t(fmt & chars_format::allow_leading_plus)) {
+    sign_length |= size_t(*p == UC('+'));
   }
+  p += sign_length;
 
   UC const *const start_num = p;
-
-  while (p != pend && *p == UC('0')) {
-    ++p;
-  }
-
-  bool const has_leading_zeros = p > start_num;
-
-  UC const *const start_digits = p;
 
   SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(
       (std::is_same<T, std::uint8_t>::value && sizeof(UC) == 1)) {
     if (base == 10) {
+      while (p != pend && *p == UC('0')) {
+        ++p;
+      }
+      bool const has_leading_zeros = p > start_num;
       const size_t len = static_cast<size_t>(pend - p);
       if (len == 0) {
         if (has_leading_zeros) {
@@ -260136,6 +260049,10 @@ parse_int_string(UC const *p, UC const *pend, T &value,
   SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(
       (std::is_same<T, std::uint16_t>::value && sizeof(UC) == 1)) {
     if (base == 10) {
+      while (p != pend && *p == UC('0')) {
+        ++p;
+      }
+      bool const has_leading_zeros = p > start_num;
       const size_t len = size_t(pend - p);
       if (len == 0) {
         if (has_leading_zeros) {
@@ -260184,63 +260101,60 @@ parse_int_string(UC const *p, UC const *pend, T &value,
     }
   }
 
+  UC const *start_digits = p;
   uint64_t i = 0;
-  if (base == 10) {
-    loop_parse_if_eight_digits(p, pend, i); // use SIMD if possible
-  }
-  while (p != pend) {
-    uint8_t digit = ch_to_digit(*p);
-    if (digit >= base) {
-      break;
+
+  if (sizeof(UC) == 1 && base == 10 && !cpp20_and_in_constexpr()) {
+    char const *const start = reinterpret_cast<char const *>(p);
+    p += parse_decimal_digits(start, start + (pend - p), i) - start;
+  } else {
+    while (p != pend && *p == UC('0')) {
+      ++p;
     }
-    i = uint64_t(base) * i + digit; // might overflow, check this later
-    p++;
+    start_digits = p;
+    if (base == 10) {
+      loop_parse_if_eight_digits(p, pend, i); // use SIMD if possible
+    }
+    while (p != pend) {
+      uint8_t digit = ch_to_digit(*p);
+      if (digit >= base) {
+        break;
+      }
+      i = uint64_t(base) * i + digit;
+      p++;
+    }
   }
 
-  size_t digit_count = size_t(p - start_digits);
-
-  if (digit_count == 0) {
-    if (has_leading_zeros) {
-      value = 0;
-      answer.ec = std::errc();
-      answer.ptr = p;
-    } else {
-      answer.ec = std::errc::invalid_argument;
-      answer.ptr = first;
-    }
+  if (p == start_num) {
+    answer.ec = std::errc::invalid_argument;
+    answer.ptr = first;
     return answer;
   }
 
   answer.ptr = p;
 
   // check u64 overflow
-  size_t max_digits = max_digits_u64(base);
-  if (digit_count > max_digits) {
-    answer.ec = std::errc::result_out_of_range;
-    return answer;
-  }
-  // this check can be eliminated for all other types, but they will all require
-  // a max_digits(base) equivalent
-  if (digit_count == max_digits) {
-    // At the max_digits boundary the accumulator `i` may have wrapped around
-    // 2^64. A plain `i < min_safe_u64(base)` test is not sufficient: for any
-    // base whose max_digits-length range exceeds 2^64 (base 10 reaches
-    // ~5.4 * 2^64 at 20 digits) the value can wrap a whole multiple of 2^64 and
-    // land back above min_safe, slipping through. Decide exactly in O(1) using
-    // the leading digit, following the approach used in simdjson:
-    //   ms   == min_safe_u64(base) == base^(max_digits-1), the smallest
-    //           max_digits-length value.
-    //   dmax == the largest leading digit whose number can still fit in u64.
-    // The leading-digit band [d*ms, (d+1)*ms) has width ms < 2^64, so within
-    // the single band where d == dmax the value straddles 2^64 at most once,
-    // and a single threshold separates wrapped from non-wrapped values. A
-    // leading digit above dmax always overflows; below dmax always fits.
-    uint64_t const ms = min_safe_u64(base);
-    uint64_t const dmax = (std::numeric_limits<uint64_t>::max)() / ms;
-    uint64_t const lead = ch_to_digit(*start_digits);
-    if (lead > dmax || (lead == dmax && i < dmax * ms)) {
+  size_t digit_count = size_t(p - start_digits);
+  size_t const max_digits = max_digits_u64(base);
+  uint64_t const ms = min_safe_u64(base);
+  if (digit_count + 1 >= max_digits &&
+      (digit_count + size_t(*start_digits != UC('1')) > max_digits ||
+       (digit_count >= max_digits) != (i >= ms))) {
+    while (start_digits != p && *start_digits == UC('0')) {
+      ++start_digits;
+    }
+    digit_count = size_t(p - start_digits);
+    if (digit_count > max_digits) {
       answer.ec = std::errc::result_out_of_range;
       return answer;
+    }
+    if (digit_count == max_digits) {
+      uint64_t const dmax = (std::numeric_limits<uint64_t>::max)() / ms;
+      uint64_t const lead = ch_to_digit(*start_digits);
+      if (lead > dmax || (lead == dmax && i < dmax * ms)) {
+        answer.ec = std::errc::result_out_of_range;
+        return answer;
+      }
     }
   }
 
@@ -260252,25 +260166,7 @@ parse_int_string(UC const *p, UC const *pend, T &value,
     }
   }
 
-  if (negative) {
-#ifdef SIMDJSON_FASTFLOAT_VISUAL_STUDIO
-#pragma warning(push)
-#pragma warning(disable : 4146)
-#endif
-    // this weird workaround is required because:
-    // - converting unsigned to signed when its value is greater than signed max
-    // is UB pre-C++23.
-    // - reinterpret_casting (~i + 1) would work, but it is not constexpr
-    // this is always optimized into a neg instruction (note: T is an integer
-    // type)
-    value = T(-(std::numeric_limits<T>::max)() -
-              T(i - uint64_t((std::numeric_limits<T>::max)())));
-#ifdef SIMDJSON_FASTFLOAT_VISUAL_STUDIO
-#pragma warning(pop)
-#endif
-  } else {
-    value = T(i);
-  }
+  value = negative ? T(uint64_t(0) - i) : T(i);
 
   answer.ec = std::errc();
   return answer;
@@ -261050,9 +260946,15 @@ namespace detail {
  *   -ceil(p) + q
  * where
  *   p = log(5**-q)/log(2) = -q * log(5)/log(2)
+ *
+ * The shift must floor towards negative infinity, as an arithmetic right
+ * shift does, but right-shifting a negative value is implementation-defined
+ * before C++20. Biasing the product by 2048 * 65536 keeps the shifted value
+ * non-negative without changing the result: the bias is a multiple of 2^16
+ * and is removed again after the shift.
  */
 constexpr simdjson_fastfloat_really_inline int32_t power(int32_t q) noexcept {
-  return (((152170 + 65536) * q) >> 16) + 63;
+  return (((152170 + 65536) * q + (2048 * 65536)) >> 16) - 2048 + 63;
 }
 } // namespace detail
 
@@ -261145,10 +261047,21 @@ compute_float(int64_t q, uint64_t w) noexcept {
       return answer;
     }
     // next line is safe because -answer.power2 + 1 < 64
-    answer.mantissa >>= -answer.power2 + 1;
-    // Thankfully, we can't have both "round-to-even" and subnormals because
-    // "round-to-even" only occurs for powers close to 0 in the 32-bit and
-    // and 64-bit case (with no more than 19 digits).
+    int const subnormal_shift = -answer.power2 + 1;
+    answer.mantissa >>= subnormal_shift;
+    // A subnormal result can also fall exactly between two floats. With at
+    // most 19 digits this never happens for float and double, but it does for
+    // std::float16_t (e.g., 2^-25 = 298023223876953125e-25), so we apply the
+    // same round-to-even test as in the normal case below.
+    // See script/format_parameters.py.
+    if (binary::subnormal_ties_possible() && (product.low <= 1) &&
+        (q >= binary::min_exponent_round_to_even()) &&
+        (q <= binary::max_exponent_round_to_even()) &&
+        ((answer.mantissa & 3) == 1)) {
+      if (((answer.mantissa << subnormal_shift) << shift) == product.high) {
+        answer.mantissa &= ~uint64_t(1); // flip it so that we do not round up
+      }
+    }
     answer.mantissa += (answer.mantissa & 1); // round up
     answer.mantissa >>= 1;
     // There is a weird scenario where we don't have a subnormal but just.
@@ -261183,16 +261096,31 @@ compute_float(int64_t q, uint64_t w) noexcept {
 
   answer.mantissa += (answer.mantissa & 1); // round up
   answer.mantissa >>= 1;
-  if (answer.mantissa >= (uint64_t(2) << binary::mantissa_explicit_bits())) {
+  // Both fix-ups below are rare. They are marked unlikely so that clang keeps
+  // them as branches instead of folding them into conditional moves that
+  // every conversion pays for.
+#ifdef __clang__
+#pragma clang diagnostic push
+#if (!defined(__APPLE_CC__) && __clang_major__ >= 10) || (__clang_major__ >= 13)
+SIMDJSON_DISABLE_GCC_WARNING(-Wc++20-extensions)
+#endif
+#endif
+  if simdjson_fastfloat_clang_unlikely (answer.mantissa >=
+                               (uint64_t(2)
+                                << binary::mantissa_explicit_bits())) {
     answer.mantissa = (uint64_t(1) << binary::mantissa_explicit_bits());
     answer.power2++; // undo previous addition
   }
 
   answer.mantissa &= ~(uint64_t(1) << binary::mantissa_explicit_bits());
-  if (answer.power2 >= binary::infinite_power()) { // infinity
+  if simdjson_fastfloat_clang_unlikely (answer.power2 >= binary::infinite_power()) {
+    // infinity
     answer.power2 = binary::infinite_power();
     answer.mantissa = 0;
   }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
   return answer;
 }
 
@@ -261243,7 +261171,10 @@ template <uint16_t size> struct stackvec {
   // we never need more than 150 limbs
   uint16_t length{0};
 
-  stackvec() = default;
+  // user-provided, so that value-initialization (stackvec()) does not zero
+  // data: only the first length limbs are ever read.
+  SIMDJSON_FASTFLOAT_CONSTEXPR20 stackvec() noexcept {}
+
   stackvec(stackvec const &) = delete;
   stackvec &operator=(stackvec const &) = delete;
   stackvec(stackvec &&) = delete;
@@ -261540,7 +261471,7 @@ large_add_from(stackvec<size> &x, limb_span y) noexcept {
 template <uint16_t size>
 SIMDJSON_FASTFLOAT_CONSTEXPR20 bool long_mul(stackvec<size> &x, limb_span y) noexcept {
   limb_span xs = limb_span(x.data, x.len());
-  stackvec<size> z(xs);
+  SIMDJSON_FASTFLOAT_INDETERMINATE stackvec<size> z(xs);
   limb_span zs = limb_span(z.data, z.len());
 
   if (y.len() != 0) {
@@ -261548,7 +261479,7 @@ SIMDJSON_FASTFLOAT_CONSTEXPR20 bool long_mul(stackvec<size> &x, limb_span y) noe
     SIMDJSON_FASTFLOAT_TRY(small_mul(x, y0));
     for (size_t index = 1; index < y.len(); index++) {
       limb yi = y[index];
-      stackvec<size> zi;
+      SIMDJSON_FASTFLOAT_INDETERMINATE stackvec<size> zi;
       if (yi != 0) {
         // re-use the same buffer throughout
         zi.set_len(0);
@@ -262167,10 +262098,6 @@ parse_mantissa(bigint &result, parsed_number_string_t<UC> &num,
       }
     }
   }
-
-  if (counter != 0) {
-    add_native(result, limb(powers_of_ten_uint64[counter]), value);
-  }
 }
 
 template <typename T>
@@ -262216,7 +262143,7 @@ inline SIMDJSON_FASTFLOAT_CONSTEXPR20 adjusted_mantissa negative_digit_comp(
   T b;
   to_float(false, am_b, b);
   adjusted_mantissa theor = to_extended_halfway(b);
-  bigint theor_digits(theor.mantissa);
+  SIMDJSON_FASTFLOAT_INDETERMINATE bigint theor_digits(theor.mantissa);
   int32_t theor_exp = theor.power2;
 
   // scale real digits and theor digits to be same power.
@@ -262275,7 +262202,7 @@ digit_comp(parsed_number_string_t<UC> &num, adjusted_mantissa am) noexcept {
       scientific_exponent(num.mantissa, static_cast<int32_t>(num.exponent));
   size_t max_digits = binary_format<T>::max_digits();
   size_t digits = 0;
-  bigint bigmant;
+  SIMDJSON_FASTFLOAT_INDETERMINATE bigint bigmant;
   parse_mantissa(bigmant, num, max_digits, digits);
   // can't underflow, since digits is at most max_digits.
   int32_t exponent = sci_exp + 1 - int32_t(digits);
@@ -262323,7 +262250,7 @@ from_chars_result_t<UC>
     ++first;
   }
   if (last - first >= 3) {
-    if (simdjson_fastfloat_strncasecmp3(first, str_const_nan<UC>())) {
+    if (simdjson_fastfloat_strncasecmp(first, str_const_nan<UC>(), 3)) {
       answer.ptr = (first += 3);
       value = minusSign ? -std::numeric_limits<T>::quiet_NaN()
                         : std::numeric_limits<T>::quiet_NaN();
@@ -262342,9 +262269,9 @@ from_chars_result_t<UC>
       }
       return answer;
     }
-    if (simdjson_fastfloat_strncasecmp3(first, str_const_inf<UC>())) {
+    if (simdjson_fastfloat_strncasecmp(first, str_const_inf<UC>(), 3)) {
       if ((last - first >= 8) &&
-          simdjson_fastfloat_strncasecmp5(first + 3, str_const_inf<UC>() + 3)) {
+          simdjson_fastfloat_strncasecmp(first + 3, str_const_inf<UC>() + 3, 5)) {
         answer.ptr = first + 8;
       } else {
         answer.ptr = first + 3;
@@ -262362,12 +262289,22 @@ from_chars_result_t<UC>
  * Returns true if the floating-pointing rounding mode is to 'nearest'.
  * It is the default on most system. This function is meant to be inexpensive.
  * Credit : @mwalcott3
+ *
+ * With assume_nearest (performance_hints::assume_round_to_nearest), we trust
+ * the user that the rounding mode is always 'nearest' and we skip the check.
  */
+template <bool assume_nearest = false>
 simdjson_fastfloat_really_inline bool rounds_to_nearest() noexcept {
   // https://lemire.me/blog/2020/06/26/gcc-not-nearest/
 #if (FLT_EVAL_METHOD != 1) && (FLT_EVAL_METHOD != 0)
+  // The arithmetic may be carried out with excess precision (e.g., x87):
+  // Clinger's fast path could then round twice. assume_nearest does not
+  // change this.
   return false;
-#endif
+#else
+  if (assume_nearest) {
+    return true;
+  }
   // See
   // A fast function to check your floating-point rounding mode
   // https://lemire.me/blog/2022/11/16/a-fast-function-to-check-your-floating-point-rounding-mode/
@@ -262421,16 +262358,36 @@ SIMDJSON_DISABLE_GCC_WARNING(-Wfloat-equal)
 #elif defined(__GNUC__)
 #pragma GCC diagnostic pop
 #endif
+#endif
 }
 
 } // namespace detail
 
+// Hints holds the performance hints (see performance_hints).
+template <typename T, typename UC,
+          performance_hints Hints = performance_hints::none>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_float_advanced(UC const *first, UC const *last, T &value,
+                          parse_options_t<UC> options) noexcept;
+
 template <typename T> struct from_chars_caller {
   template <typename UC>
-  SIMDJSON_FASTFLOAT_CONSTEXPR20 static from_chars_result_t<UC>
-  call(UC const *first, UC const *last, T &value,
-       parse_options_t<UC> options) noexcept {
+  simdjson_fastfloat_clang_really_inline
+      SIMDJSON_FASTFLOAT_CONSTEXPR20 static from_chars_result_t<UC>
+      call(UC const *first, UC const *last, T &value,
+           parse_options_t<UC> options) noexcept {
     return from_chars_advanced(first, last, value, options);
+  }
+
+  // Like call, for floating-point types, with performance hints. As with
+  // call, GCC inlines it on its own, folding the format when it is a
+  // constant.
+  template <performance_hints Hints, typename UC>
+  simdjson_fastfloat_clang_really_inline
+      SIMDJSON_FASTFLOAT_CONSTEXPR20 static from_chars_result_t<UC>
+      call_hinted(UC const *first, UC const *last, T &value,
+                  parse_options_t<UC> options) noexcept {
+    return from_chars_float_advanced<T, UC, Hints>(first, last, value, options);
   }
 };
 
@@ -262445,7 +262402,24 @@ template <> struct from_chars_caller<std::float32_t> {
     // float32_t
     float val = 0.0f;
     auto ret = from_chars_advanced(first, last, val, options);
-    value = val;
+    // If no characters match the pattern, value must be left unmodified.
+    if (ret.ec != std::errc::invalid_argument) {
+      value = val;
+    }
+    return ret;
+  }
+
+  template <performance_hints Hints, typename UC>
+  SIMDJSON_FASTFLOAT_CONSTEXPR20 static from_chars_result_t<UC>
+  call_hinted(UC const *first, UC const *last, std::float32_t &value,
+              parse_options_t<UC> options) noexcept {
+    float val = 0.0f;
+    auto ret =
+        from_chars_float_advanced<float, UC, Hints>(first, last, val, options);
+    // If no characters match the pattern, value must be left unmodified.
+    if (ret.ec != std::errc::invalid_argument) {
+      value = val;
+    }
     return ret;
   }
 };
@@ -262462,21 +262436,67 @@ template <> struct from_chars_caller<std::float64_t> {
     // float64_t
     double val = 0.0;
     auto ret = from_chars_advanced(first, last, val, options);
-    value = val;
+    // If no characters match the pattern, value must be left unmodified.
+    if (ret.ec != std::errc::invalid_argument) {
+      value = val;
+    }
+    return ret;
+  }
+
+  template <performance_hints Hints, typename UC>
+  SIMDJSON_FASTFLOAT_CONSTEXPR20 static from_chars_result_t<UC>
+  call_hinted(UC const *first, UC const *last, std::float64_t &value,
+              parse_options_t<UC> options) noexcept {
+    double val = 0.0;
+    auto ret =
+        from_chars_float_advanced<double, UC, Hints>(first, last, val, options);
+    // If no characters match the pattern, value must be left unmodified.
+    if (ret.ec != std::errc::invalid_argument) {
+      value = val;
+    }
     return ret;
   }
 };
+#endif
+
+#ifdef __clang__
+// Parser instantiated for a format fixed at compile time, so that every test
+// on the format folds away inside it. GCC gets the same effect by inlining the
+// whole parser into each caller, where the format is a constant; clang keeps
+// it out of line and would otherwise re-test each format flag per conversion.
+template <typename T, typename UC, chars_format Fmt>
+SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_fixed_format(UC const *first, UC const *last, T &value) noexcept {
+  return from_chars_caller<T>::call(first, last, value,
+                                    parse_options_t<UC>(Fmt));
+}
+
+// Same, with performance hints.
+template <typename T, typename UC, chars_format Fmt, performance_hints Hints>
+SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_fixed_format_hinted(UC const *first, UC const *last,
+                               T &value) noexcept {
+  return from_chars_caller<T>::template call_hinted<Hints>(
+      first, last, value, parse_options_t<UC>(Fmt));
+}
 #endif
 
 template <typename T, typename UC, typename>
 SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars(UC const *first, UC const *last, T &value,
            chars_format fmt /*= chars_format::general*/) noexcept {
+#ifdef __clang__
+  if (fmt == chars_format::general) {
+    return from_chars_fixed_format<T, UC, chars_format::general>(first, last,
+                                                                 value);
+  }
+#endif
   return from_chars_caller<T>::call(first, last, value,
                                     parse_options_t<UC>(fmt));
 }
 
-template <typename T>
+// Hints holds the performance hints (see performance_hints).
+template <typename T, performance_hints Hints = performance_hints::none>
 simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 bool
 clinger_fast_path_impl(uint64_t mantissa, int64_t exponent, bool is_negative,
                        T &value) noexcept {
@@ -262501,14 +262521,45 @@ clinger_fast_path_impl(uint64_t mantissa, int64_t exponent, bool is_negative,
     // We could check it first (before the previous branch), but
     // there might be performance advantages at having the check
     // be last.
-    if (!cpp20_and_in_constexpr() && detail::rounds_to_nearest()) {
+    constexpr bool assume_nearest =
+        detail::has_hint(Hints, performance_hints::assume_round_to_nearest);
+    if (!cpp20_and_in_constexpr() &&
+        detail::rounds_to_nearest<assume_nearest>()) {
       // We have that fegetround() == FE_TONEAREST.
       // Next is Clinger's fast path.
+      SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(
+          detail::has_hint(Hints, performance_hints::unpredictable_sign)) {
+        // The sign comes with the power of ten: (-10^k) * m and m / (-10^k)
+        // are exactly -(10^k * m) and -(m / 10^k), including -0 when m = 0.
+        // Thus no branch on the sign.
+        value = T(mantissa);
+        if (exponent < 0) {
+          value = value / binary_format<T>::signed_exact_power_of_ten(
+                              -exponent, is_negative);
+        } else {
+          value = value * binary_format<T>::signed_exact_power_of_ten(
+                              exponent, is_negative);
+          // Only std::float16_t can overflow here (e.g., "656e2"); let the
+          // slow path report result_out_of_range.
+          if (binary_format<T>::fast_path_can_overflow() &&
+              (value > (std::numeric_limits<T>::max)() ||
+               value < std::numeric_limits<T>::lowest())) {
+            return false;
+          }
+        }
+        return true;
+      }
       value = T(mantissa);
       if (exponent < 0) {
         value = value / binary_format<T>::exact_power_of_ten(-exponent);
       } else {
         value = value * binary_format<T>::exact_power_of_ten(exponent);
+        // Only std::float16_t can overflow here (e.g., "656e2"); let the
+        // slow path report result_out_of_range.
+        if (binary_format<T>::fast_path_can_overflow() &&
+            value > (std::numeric_limits<T>::max)()) {
+          return false;
+        }
       }
       if (is_negative) {
         value = -value;
@@ -262536,6 +262587,125 @@ clinger_fast_path_impl(uint64_t mantissa, int64_t exponent, bool is_negative,
     }
   }
   return false;
+}
+
+namespace detail {
+// Same as is_integer(c) || c == UC('+') || c == UC('-') || is_space(c), as a
+// single bit test: these characters are all less than 64. A negative code unit
+// becomes a large unsigned value.
+template <typename UC>
+simdjson_fastfloat_really_inline constexpr bool is_digit_sign_or_space(UC c) noexcept {
+  // bits 9 to 13 (\t, \n, \v, \f, \r), 32 (space), 43 (+), 45 (-) and
+  // 48 to 57 (0 to 9)
+  return uint64_t(c) < 64 &&
+         ((UINT64_C(0x03ff280100003e00) >> (uint64_t(c) & 63)) & 1) != 0;
+}
+
+// performance_hints::short_numbers. Returns false if the input does not fit.
+template <typename T, typename UC, performance_hints Hints>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 bool
+from_chars_short(UC const *first, UC const *last, T &value, chars_format fmt,
+                 UC decimal_point, from_chars_result_t<UC> &answer) noexcept {
+  if (!(std::is_same<T, double>::value || std::is_same<T, float>::value) ||
+      !std::is_same<UC, char>::value || cpp20_and_in_constexpr()) {
+    return false;
+  }
+  fmt = adjust_for_feature_macros(fmt);
+  // JSON and JavaScript have stricter rules (e.g., no "01" or "5."), and
+  // hexadecimal numbers have their own parser. The short parser cannot tell a
+  // decimal point that is a digit (e.g., V8 passes '0' so that parseInt stops
+  // after the integer part) from the digit itself. Nor does it know that the
+  // usual parser skips leading white space and reads a leading sign before it
+  // looks for the decimal point: with '-' as decimal point, "-5" is -5.
+  if (!uint64_t(fmt & chars_format::fixed) ||
+      uint64_t(fmt &
+               (basic_json_fmt | basic_javascript_fmt | chars_format::hex)) ||
+      is_digit_sign_or_space(decimal_point) || first == last) {
+    return false;
+  }
+  // A number starts with a digit, a sign or the decimal point. Other inputs,
+  // such as "auto", are rejected here as the usual parser would reject them:
+  // falling back would cost them a full parse, and such inputs can be common
+  // (e.g., in a JavaScript engine, most strings converted to numbers are not
+  // numbers). We test before the length so that long words (e.g., "undefined")
+  // take the same branch.
+  UC const c = *first;
+  if (!is_integer(c) && c != UC('-') && c != decimal_point &&
+      !(uint64_t(fmt & chars_format::allow_leading_plus) && c == UC('+'))) {
+    // Leading spaces, infinity and NaN are left to the usual parser.
+    bool const maybe_infnan = !uint64_t(fmt & chars_format::no_infnan) &&
+                              ((c | 0x20) == 'i' || (c | 0x20) == 'n');
+    if (uint64_t(fmt & chars_format::skip_white_space) || maybe_infnan) {
+      return false;
+    }
+    answer.ec = std::errc::invalid_argument;
+    answer.ptr = first;
+    return true;
+  }
+  if ((last - first) > 8) {
+    return false;
+  }
+  uint64_t mantissa;
+  int64_t exponent;
+  bool negative;
+  if (!parse_short_number(first, last, decimal_point,
+                          uint64_t(fmt & chars_format::allow_leading_plus) != 0,
+                          mantissa, exponent, negative) ||
+      !clinger_fast_path_impl<T, Hints>(mantissa, exponent, negative, value)) {
+    return false;
+  }
+  answer.ec = std::errc();
+  answer.ptr = last;
+  return true;
+}
+
+template <performance_hints Hints, typename T, typename UC>
+SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_hinted(UC const *first, UC const *last, T &value,
+                  chars_format fmt) noexcept {
+#ifdef __clang__
+  if (fmt == chars_format::general) {
+    return from_chars_fixed_format_hinted<T, UC, chars_format::general, Hints>(
+        first, last, value);
+  }
+#endif
+  return from_chars_caller<T>::template call_hinted<Hints>(
+      first, last, value, parse_options_t<UC>(fmt));
+}
+} // namespace detail
+
+// With performance hints. Only the short path (short_numbers) is inlined in
+// the caller; the rest is the usual parser.
+template <performance_hints Hints, typename T, typename UC, typename>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars(UC const *first, UC const *last, T &value,
+           chars_format fmt /*= chars_format::general*/) noexcept {
+  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(
+      detail::has_hint(Hints, performance_hints::short_numbers)) {
+    from_chars_result_t<UC> answer;
+    if (detail::from_chars_short<T, UC, Hints>(first, last, value, fmt, UC('.'),
+                                               answer)) {
+      return answer;
+    }
+  }
+  return detail::from_chars_hinted<Hints>(first, last, value, fmt);
+}
+
+template <performance_hints Hints, typename T, typename UC, typename>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_advanced(UC const *first, UC const *last, T &value,
+                    parse_options_t<UC> options) noexcept {
+  SIMDJSON_FASTFLOAT_IF_CONSTEXPR17(
+      detail::has_hint(Hints, performance_hints::short_numbers)) {
+    from_chars_result_t<UC> answer;
+    if (detail::from_chars_short<T, UC, Hints>(first, last, value,
+                                               options.format,
+                                               options.decimal_point, answer)) {
+      return answer;
+    }
+  }
+  return from_chars_caller<T>::template call_hinted<Hints>(first, last, value,
+                                                           options);
 }
 
 /**
@@ -262594,12 +262764,327 @@ SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 parse_number_slow_path(UC const *first, UC const *last, T &value,
                        parse_options_t<UC> options, bool bjf) noexcept {
   parsed_number_string_t<UC> pns =
-      bjf ? parse_number_string<true, UC>(first, last, options, true)
-          : parse_number_string<false, UC>(first, last, options, true);
+      bjf ? parse_number_string_impl<true, false, UC>(first, last, options,
+                                                      true)
+          : parse_number_string_impl<false, false, UC>(first, last, options,
+                                                       true);
   return from_chars_advanced(pns, value);
 }
 
+// Cold: the whole chars_format::javascript conversion. Kept out of line and out
+// of from_chars_float_advanced so the common frame holds neither the javascript
+// parser body nor a call that would force the parsed number string onto the
+// stack. Mirrors the main path, only with the javascript parser.
 template <typename T, typename UC>
+simdjson_fastfloat_never_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_float_javascript(UC const *first, UC const *last, T &value,
+                            parse_options_t<UC> options) noexcept {
+  chars_format const fmt = detail::adjust_for_feature_macros(options.format);
+  if (uint64_t(fmt & chars_format::skip_white_space)) {
+    while ((first != last) && simdjson_fast_float::is_space(*first)) {
+      first++;
+    }
+  }
+  from_chars_result_t<UC> answer;
+  answer.ec = std::errc::invalid_argument;
+  answer.ptr = first;
+  if (first == last) {
+    return answer;
+  }
+  parsed_number_string_t<UC> pns =
+      parse_number_string_javascript<UC>(first, last, options, true);
+  if (!pns.valid) {
+    if (uint64_t(fmt & chars_format::no_infnan)) {
+      return answer;
+    }
+    return detail::parse_infnan(first, last, value, fmt);
+  }
+  return from_chars_advanced(pns, value);
+}
+
+namespace detail {
+// Value of a hexadecimal digit, or a value of at least 16 if c is not one.
+template <typename UC>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR14 uint32_t hex_digit(UC c) {
+  if (cpp20_and_in_constexpr()) {
+    // The lookup table cannot be read in a constant expression. Any code unit
+    // (signed or not, of any width) maps to a distinct unsigned value, and
+    // only the 22 hexadecimal digits map below 16.
+    uint32_t const u = uint32_t(c);
+    if (u - uint32_t('0') < 10) {
+      return u - uint32_t('0');
+    }
+    if ((u | 0x20) - uint32_t('a') < 6) {
+      return (u | 0x20) - uint32_t('a') + 10;
+    }
+    return 16;
+  }
+  // Branchless: the digits and the letters of a hexadecimal significand come
+  // in no predictable order.
+  return ch_to_digit(c);
+}
+
+// Parses 8 hexadecimal digits given as 8 bytes, the first digit in the least
+// significant byte (see read8_to_u64). Returns false, leaving out untouched,
+// if one of the bytes is not a hexadecimal digit.
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR14 bool
+parse_eight_hex_digits(uint64_t v, uint32_t &out) noexcept {
+  // For a byte x < 0x80, (x + 0x80 - lo) has its high bit set if x >= lo and
+  // (x + 0x7f - hi) has its high bit set if x > hi, and no carry leaves the
+  // byte. A byte x >= 0x80 never passes either test (both sums have their
+  // high bit set, or the first one wraps around below 0x80), even with a
+  // carry from the byte below it, so it is rejected; the carry it may send to
+  // the byte above does not matter.
+  uint64_t const high = 0x8080808080808080;
+  uint64_t const lower = v | 0x2020202020202020; // 'A'-'F' becomes 'a'-'f'
+  uint64_t const is_digit =
+      (v + 0x5050505050505050) & ~(v + 0x4646464646464646); // '0'-'9'
+  uint64_t const is_letter =
+      (lower + 0x1f1f1f1f1f1f1f1f) & ~(lower + 0x1919191919191919); // 'a'-'f'
+  if (((is_digit | is_letter) & high) != high) {
+    return false;
+  }
+  // '0'-'9' have their value in the low nibble, 'a'-'f' and 'A'-'F' have
+  // their value minus 9.
+  uint64_t const nibbles =
+      (v & 0x0f0f0f0f0f0f0f0f) + ((is_letter & high) >> 7) * 9;
+  // Put the first digit in the most significant byte, then pack the nibbles.
+  uint64_t x = byteswap(nibbles);
+  x = (x | (x >> 4)) & 0x00ff00ff00ff00ff;
+  x = (x | (x >> 8)) & 0x0000ffff0000ffff;
+  out = uint32_t(x | (x >> 16));
+  return true;
+}
+
+// Adds one hexadecimal digit to the mantissa if it has room (at most 16
+// significant digits). In the integer part, each digit dropped adds 4 to the
+// exponent; in the fraction, each digit kept subtracts 4. A dropped nonzero
+// digit sets sticky.
+template <bool fraction>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR14 void
+add_hex_digit(uint32_t digit, uint64_t &mantissa, int64_t &exponent,
+              bool &sticky) noexcept {
+  if ((mantissa >> 60) == 0) {
+    mantissa = (mantissa << 4) | digit;
+    if (fraction) {
+      exponent -= 4;
+    }
+  } else {
+    if (!fraction) {
+      exponent += 4;
+    }
+    sticky |= (digit != 0);
+  }
+}
+
+// Parses a run of hexadecimal digits (see add_hex_digit).
+template <bool fraction, typename UC>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 void
+parse_hex_digits(UC const *&p, UC const *last, uint64_t &mantissa,
+                 int64_t &exponent, bool &sticky) noexcept {
+  uint32_t digit;
+  if ((p == last) || ((digit = hex_digit(*p)) >= 16)) {
+    return;
+  }
+  add_hex_digit<fraction>(digit, mantissa, exponent, sticky);
+  ++p;
+  // Blocks of 8 digits, only for char (other code units would need to be
+  // checked for high bits), while the mantissa has room for them. We start
+  // after one digit, and only if a second one follows: printf("%a") and
+  // std::to_chars write a single digit before the point, and failing a
+  // block costs about as much as parsing one.
+  if (!cpp20_and_in_constexpr() && std::is_same<UC, char>::value &&
+      (p != last) && (hex_digit(*p) < 16)) {
+    uint32_t eight;
+    while ((last - p >= 8) && (mantissa >> 32) == 0 &&
+           parse_eight_hex_digits(read8_to_u64(p), eight)) {
+      mantissa = (mantissa << 32) | eight;
+      if (fraction) {
+        exponent -= 32;
+      }
+      p += 8;
+    }
+  }
+  while ((p != last) && ((digit = hex_digit(*p)) < 16)) {
+    add_hex_digit<fraction>(digit, mantissa, exponent, sticky);
+    ++p;
+  }
+}
+
+// Rounds m * 2^e2 + (a sticky fraction below m's last bit, if sticky is set)
+// to the nearest value of type T, ties to even, and stores it with the sign.
+// m must be nonzero. Returns false if the result overflows to infinity or
+// underflows to zero. Only integer arithmetic is used, so the result does not
+// depend on the rounding mode of the thread.
+template <typename T>
+SIMDJSON_FASTFLOAT_CONSTEXPR20 bool hex_to_float(bool negative, uint64_t m, int64_t e2,
+                                        bool sticky, T &value) noexcept {
+  constexpr int mbits = binary_format<T>::mantissa_explicit_bits();
+  constexpr int bias = -binary_format<T>::minimum_exponent();
+  constexpr int infinite_power = binary_format<T>::infinite_power();
+  int const lz = leading_zeroes(m);
+  m <<= lz;
+  // Now the value is 1.xxx * 2^(e2 + 63 - lz). With a bias, this exponent
+  // is the IEEE exponent field when the value is normal.
+  int64_t biased = e2 + 63 - lz + bias;
+  adjusted_mantissa am;
+  if (biased >= infinite_power) {
+    am.mantissa = 0;
+    am.power2 = infinite_power;
+    to_float(negative, am, value);
+    return false;
+  }
+  // We keep mbits + 1 bits when normal, fewer when subnormal.
+  int64_t shift = 63 - mbits;
+  if (biased <= 0) {
+    shift += 1 - biased;
+    biased = 1; // undone below, if the result stays subnormal
+  }
+  // round_bit and rest are 0 or 1. Rounding is branchless: when the input
+  // has more bits than T (e.g., a double parsed as a float), the round bit
+  // is unpredictable.
+  uint64_t kept;
+  uint64_t round_bit;
+  uint64_t rest;
+  if (shift < 64) {
+    kept = m >> shift;
+    round_bit = (m >> (shift - 1)) & 1;
+    rest = uint64_t(sticky) |
+           uint64_t((m & ((uint64_t(1) << (shift - 1)) - 1)) != 0);
+  } else if (shift == 64) {
+    kept = 0;
+    round_bit = 1; // m has its top bit set
+    rest = uint64_t(sticky) | uint64_t((m << 1) != 0);
+  } else {
+    kept = 0;
+    round_bit = 0;
+    rest = 1;
+  }
+  kept += round_bit & (rest | (kept & 1));
+  if (kept == (uint64_t(2) << mbits)) { // carried into the next binade
+    kept >>= 1;
+    biased++;
+    if (biased >= infinite_power) {
+      am.mantissa = 0;
+      am.power2 = infinite_power;
+      to_float(negative, am, value);
+      return false;
+    }
+  }
+  // A subnormal result has no implicit bit (the value can round up to the
+  // smallest normal number, which then gets its implicit bit).
+  if (kept < (uint64_t(1) << mbits)) {
+    biased = 0;
+  }
+  am.mantissa = kept & ((uint64_t(1) << mbits) - 1);
+  am.power2 = int32_t(biased);
+  to_float(negative, am, value);
+  return kept != 0;
+}
+} // namespace detail
+
+// Cold: the whole chars_format::hex conversion. Follows C++17
+// [charconv.from.chars]: the expected form is that of std::strtod for a
+// hexadecimal floating-point number, without the "0x" or "0X" prefix (it is
+// assumed). The binary exponent ('p' or 'P' followed by an optionally signed
+// decimal integer) is optional, unless chars_format::scientific is set but not
+// chars_format::fixed, in which case it is required. If chars_format::fixed is
+// set but not chars_format::scientific, it is not allowed. The result is
+// correctly rounded (nearest, ties to even) whatever the rounding mode.
+template <typename T, typename UC>
+simdjson_fastfloat_never_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+from_chars_float_hex(UC const *first, UC const *last, T &value,
+                     parse_options_t<UC> options) noexcept {
+  chars_format const fmt = detail::adjust_for_feature_macros(options.format);
+  if (uint64_t(fmt & chars_format::skip_white_space)) {
+    while ((first != last) && simdjson_fast_float::is_space(*first)) {
+      first++;
+    }
+  }
+  from_chars_result_t<UC> answer;
+  answer.ec = std::errc::invalid_argument;
+  answer.ptr = first;
+  if (first == last) {
+    return answer;
+  }
+  UC const *p = first;
+  bool const negative = (*p == UC('-'));
+  if (negative ||
+      (uint64_t(fmt & chars_format::allow_leading_plus) && *p == UC('+'))) {
+    ++p;
+  }
+  // The value is mantissa * 2^exponent, plus something less than one unit of
+  // the mantissa when sticky is set. We keep up to 16 significant hexadecimal
+  // digits (64 bits): this is more than enough for a correct rounding as long
+  // as we remember whether any of the dropped digits was nonzero.
+  uint64_t mantissa = 0;
+  int64_t exponent = 0;
+  bool sticky = false;
+  UC const *const start_digits = p;
+  detail::parse_hex_digits<false>(p, last, mantissa, exponent, sticky);
+  bool has_digits = (p != start_digits);
+  if ((p != last) && (*p == options.decimal_point)) {
+    ++p;
+    UC const *const start_fraction = p;
+    detail::parse_hex_digits<true>(p, last, mantissa, exponent, sticky);
+    has_digits |= (p != start_fraction);
+  }
+  if (!has_digits) {
+    if (uint64_t(fmt & chars_format::no_infnan)) {
+      return answer;
+    }
+    return detail::parse_infnan(first, last, value, fmt);
+  }
+  bool const scientific = uint64_t(fmt & chars_format::scientific) != 0;
+  bool const fixed = uint64_t(fmt & chars_format::fixed) != 0;
+  if ((scientific || !fixed) && (p != last) &&
+      ((*p == UC('p')) || (*p == UC('P')))) {
+    UC const *const location_of_p = p;
+    ++p;
+    bool neg_exp = false;
+    if ((p != last) && (*p == UC('-'))) {
+      neg_exp = true;
+      ++p;
+    } else if ((p != last) && (*p == UC('+'))) {
+      ++p;
+    }
+    if ((p == last) || !is_integer(*p)) {
+      if (scientific && !fixed) {
+        return answer;
+      }
+      p = location_of_p; // not an exponent: we stop before the 'p'
+    } else {
+      // The digits shift the exponent by at most 4 per digit, so by less
+      // than 2^59 for any string that fits in memory. Past 2^59, we saturate
+      // at 2^62: no significand can bring that back into range, and adding
+      // it to the exponent cannot overflow.
+      int64_t exp_number = 0;
+      while ((p != last) && is_integer(*p)) {
+        if (exp_number < (int64_t(1) << 59)) {
+          exp_number = 10 * exp_number + int64_t(*p - UC('0'));
+        } else {
+          exp_number = int64_t(1) << 62;
+        }
+        ++p;
+      }
+      exponent += neg_exp ? -exp_number : exp_number;
+    }
+  } else if (scientific && !fixed) {
+    return answer; // the exponent is required
+  }
+  answer.ptr = p;
+  if (mantissa == 0) {
+    value = negative ? T(-0.) : T(0.);
+    answer.ec = std::errc();
+    return answer;
+  }
+  answer.ec = detail::hex_to_float(negative, mantissa, exponent, sticky, value)
+                  ? std::errc()
+                  : std::errc::result_out_of_range;
+  return answer;
+}
+
+template <typename T, typename UC, performance_hints Hints>
 simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars_float_advanced(UC const *first, UC const *last, T &value,
                           parse_options_t<UC> options) noexcept {
@@ -262610,6 +263095,27 @@ from_chars_float_advanced(UC const *first, UC const *last, T &value,
                 "only char, wchar_t, char16_t and char32_t are supported");
 
   chars_format const fmt = detail::adjust_for_feature_macros(options.format);
+
+  // Leave for the javascript conversion before anything else is live, so this
+  // compiles to a tail call and the common path keeps its registers. The cold
+  // function repeats the leading-whitespace and empty-input handling below.
+  // See the comment on -Wc++20-extensions further down in this function.
+#ifdef __clang__
+#pragma clang diagnostic push
+#if (!defined(__APPLE_CC__) && __clang_major__ >= 10) || (__clang_major__ >= 13)
+SIMDJSON_DISABLE_GCC_WARNING(-Wc++20-extensions)
+#endif
+#endif
+  if simdjson_fastfloat_unlikely (uint64_t(fmt & (detail::basic_javascript_fmt |
+                                         chars_format::hex))) {
+    if (uint64_t(fmt & chars_format::hex)) {
+      return from_chars_float_hex<T, UC>(first, last, value, options);
+    }
+    return from_chars_float_javascript<T, UC>(first, last, value, options);
+  }
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
 
   from_chars_result_t<UC> answer;
   if (uint64_t(fmt & chars_format::skip_white_space)) {
@@ -262627,10 +263133,14 @@ from_chars_float_advanced(UC const *first, UC const *last, T &value,
   // Fast path: parse WITHOUT materializing the integer/fraction spans (read
   // only by the rare slow paths). Skipping their stores keeps the fat
   // parsed_number_string_t off the hot path. store_spans is a runtime argument,
-  // so this reuses the single parse_number_string instantiation.
+  // so this reuses the single parse_number_string_impl instantiation.
+  constexpr bool branchless_sign =
+      detail::has_hint(Hints, performance_hints::unpredictable_sign);
   parsed_number_string_t<UC> pns =
-      bjf ? parse_number_string<true, UC>(first, last, options, false)
-          : parse_number_string<false, UC>(first, last, options, false);
+      bjf ? parse_number_string_impl<true, false, UC>(first, last, options,
+                                                      false)
+          : parse_number_string_impl<false, false, UC, branchless_sign>(
+                first, last, options, false);
   if (!pns.valid) {
     if (uint64_t(fmt & chars_format::no_infnan)) {
       answer.ec = std::errc::invalid_argument;
@@ -262661,7 +263171,8 @@ SIMDJSON_DISABLE_GCC_WARNING(-Wc++20-extensions)
   answer.ec = std::errc(); // be optimistic
   answer.ptr = pns.lastmatch;
 
-  if (clinger_fast_path_impl(pns.mantissa, pns.exponent, pns.negative, value)) {
+  if (clinger_fast_path_impl<T, Hints>(pns.mantissa, pns.exponent, pns.negative,
+                                       value)) {
     return answer;
   }
 
@@ -262674,20 +263185,24 @@ SIMDJSON_DISABLE_GCC_WARNING(-Wc++20-extensions)
   if simdjson_fastfloat_unlikely (am.power2 < 0) {
     return parse_number_slow_path<T, UC>(first, last, value, options, bjf);
   }
+  to_float(pns.negative, am, value);
+  // Test for over/underflow. Marked unlikely so that clang keeps it as a
+  // branch instead of folding it into a chain of conditional moves that
+  // every conversion pays for.
+  if simdjson_fastfloat_clang_unlikely ((pns.mantissa != 0 && am.mantissa == 0 &&
+                                am.power2 == 0) ||
+                               am.power2 ==
+                                   binary_format<T>::infinite_power()) {
+    answer.ec = std::errc::result_out_of_range;
+  }
 #ifdef __clang__
 #pragma clang diagnostic pop
 #endif
-  to_float(pns.negative, am, value);
-  // Test for over/underflow.
-  if ((pns.mantissa != 0 && am.mantissa == 0 && am.power2 == 0) ||
-      am.power2 == binary_format<T>::infinite_power()) {
-    answer.ec = std::errc::result_out_of_range;
-  }
   return answer;
 }
 
 template <typename T, typename UC, typename>
-SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+simdjson_fastfloat_clang_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars(UC const *first, UC const *last, T &value, int base) noexcept {
 
   static_assert(is_supported_integer_type<T>::value,
@@ -262700,86 +263215,156 @@ from_chars(UC const *first, UC const *last, T &value, int base) noexcept {
   return from_chars_advanced(first, last, value, options);
 }
 
+namespace detail {
+// The part of integer_times_pow10 that does not fit Clinger's fast path.
 template <typename T>
-SIMDJSON_FASTFLOAT_CONSTEXPR20
-    typename std::enable_if<is_supported_float_type<T>::value, T>::type
-    integer_times_pow10(uint64_t mantissa, int decimal_exponent) noexcept {
+SIMDJSON_FASTFLOAT_CONSTEXPR20 T integer_times_pow10_slow(uint64_t mantissa,
+                                                 int decimal_exponent,
+                                                 bool is_negative) noexcept {
   T value;
-  if (clinger_fast_path_impl(mantissa, decimal_exponent, false, value))
-    return value;
-
   adjusted_mantissa am =
       compute_float<binary_format<T>>(decimal_exponent, mantissa);
-  to_float(false, am, value);
-  return value;
-}
-
-template <typename T>
-SIMDJSON_FASTFLOAT_CONSTEXPR20
-    typename std::enable_if<is_supported_float_type<T>::value, T>::type
-    integer_times_pow10(int64_t mantissa, int decimal_exponent) noexcept {
-  const bool is_negative = mantissa < 0;
-  const uint64_t m = static_cast<uint64_t>(is_negative ? -mantissa : mantissa);
-
-  T value;
-  if (clinger_fast_path_impl(m, decimal_exponent, is_negative, value))
-    return value;
-
-  adjusted_mantissa am = compute_float<binary_format<T>>(decimal_exponent, m);
   to_float(is_negative, am, value);
   return value;
 }
+} // namespace detail
 
-SIMDJSON_FASTFLOAT_CONSTEXPR20 inline double
+// integer_times_pow10 is meant to be called in the loop of a hand-written
+// parser: we force the inlining of Clinger's fast path, which is short, so that
+// the common case does not pay for a function call.
+template <typename T>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<is_supported_float_type<T>::value, T>::type
+    integer_times_pow10(uint64_t mantissa, int decimal_exponent) noexcept {
+  T value;
+  if (clinger_fast_path_impl(mantissa, decimal_exponent, false, value)) {
+    return value;
+  }
+  return detail::integer_times_pow10_slow<T>(mantissa, decimal_exponent, false);
+}
+
+template <typename T>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<is_supported_float_type<T>::value, T>::type
+    integer_times_pow10(int64_t mantissa, int decimal_exponent) noexcept {
+  const bool is_negative = mantissa < 0;
+  // Negate as unsigned: -mantissa overflows for the most negative int64_t.
+  const uint64_t m = is_negative ? uint64_t(0) - static_cast<uint64_t>(mantissa)
+                                 : static_cast<uint64_t>(mantissa);
+
+  T value;
+  if (clinger_fast_path_impl(m, decimal_exponent, is_negative, value)) {
+    return value;
+  }
+  return detail::integer_times_pow10_slow<T>(m, decimal_exponent, is_negative);
+}
+
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 double
 integer_times_pow10(uint64_t mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10<double>(mantissa, decimal_exponent);
 }
 
-SIMDJSON_FASTFLOAT_CONSTEXPR20 inline double
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 double
 integer_times_pow10(int64_t mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10<double>(mantissa, decimal_exponent);
+}
+
+namespace detail {
+// Whether an integer is negative, without comparing an unsigned value to 0.
+template <typename Int>
+constexpr typename std::enable_if<std::is_signed<Int>::value, bool>::type
+is_negative_integer(Int value) noexcept {
+  return value < 0;
+}
+
+template <typename Int>
+constexpr typename std::enable_if<!std::is_signed<Int>::value, bool>::type
+is_negative_integer(Int) noexcept {
+  return false;
+}
+} // namespace detail
+
+// integer_times_pow10 with performance hints, for any integer type up to 64
+// bits: integer_times_pow10<T, Hints>(mantissa, exponent) returns a T, and
+// integer_times_pow10<Hints>(mantissa, exponent) returns a double.
+template <typename T, performance_hints Hints, typename Int>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<is_supported_float_type<T>::value &&
+                                std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(uint64_t),
+                            T>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+  bool const is_negative = detail::is_negative_integer(mantissa);
+  // Negate as unsigned: -mantissa overflows for the most negative value.
+  uint64_t const m =
+      is_negative
+          ? uint64_t(0) - static_cast<uint64_t>(static_cast<int64_t>(mantissa))
+          : static_cast<uint64_t>(mantissa);
+  T value;
+  if (clinger_fast_path_impl<T, Hints>(m, decimal_exponent, is_negative,
+                                       value)) {
+    return value;
+  }
+  return detail::integer_times_pow10_slow<T>(m, decimal_exponent, is_negative);
+}
+
+template <performance_hints Hints, typename Int>
+simdjson_fastfloat_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(uint64_t),
+                            double>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+  return integer_times_pow10<double, Hints>(mantissa, decimal_exponent);
 }
 
 // the following overloads are here to avoid surprising ambiguity for int,
 // unsigned, etc.
 template <typename T, typename Int>
-SIMDJSON_FASTFLOAT_CONSTEXPR20
-    typename std::enable_if<is_supported_float_type<T>::value &&
-                                std::is_integral<Int>::value &&
-                                !std::is_signed<Int>::value,
-                            T>::type
-    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+SIMDJSON_FASTFLOAT_CONSTEXPR20 typename std::enable_if<
+    is_supported_float_type<T>::value && std::is_integral<Int>::value &&
+        sizeof(Int) <= sizeof(uint64_t) && !std::is_signed<Int>::value,
+    T>::type
+integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10<T>(static_cast<uint64_t>(mantissa),
                                 decimal_exponent);
 }
 
 template <typename T, typename Int>
-SIMDJSON_FASTFLOAT_CONSTEXPR20
-    typename std::enable_if<is_supported_float_type<T>::value &&
-                                std::is_integral<Int>::value &&
-                                std::is_signed<Int>::value,
-                            T>::type
-    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+SIMDJSON_FASTFLOAT_CONSTEXPR20 typename std::enable_if<
+    is_supported_float_type<T>::value && std::is_integral<Int>::value &&
+        sizeof(Int) <= sizeof(int64_t) && std::is_signed<Int>::value,
+    T>::type
+integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10<T>(static_cast<int64_t>(mantissa),
                                 decimal_exponent);
 }
 
 template <typename Int>
-SIMDJSON_FASTFLOAT_CONSTEXPR20 typename std::enable_if<
-    std::is_integral<Int>::value && !std::is_signed<Int>::value, double>::type
-integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(uint64_t) &&
+                                !std::is_signed<Int>::value,
+                            double>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10(static_cast<uint64_t>(mantissa), decimal_exponent);
 }
 
 template <typename Int>
-SIMDJSON_FASTFLOAT_CONSTEXPR20 typename std::enable_if<
-    std::is_integral<Int>::value && std::is_signed<Int>::value, double>::type
-integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
+SIMDJSON_FASTFLOAT_CONSTEXPR20
+    typename std::enable_if<std::is_integral<Int>::value &&
+                                sizeof(Int) <= sizeof(int64_t) &&
+                                std::is_signed<Int>::value,
+                            double>::type
+    integer_times_pow10(Int mantissa, int decimal_exponent) noexcept {
   return integer_times_pow10(static_cast<int64_t>(mantissa), decimal_exponent);
 }
 
+// Clang declines to inline the integer parser once it carries the SWAR
+// short-integer path, which leaves base and format as runtime values. This
+// and from_chars(..., int base) are forced inline under clang only; see
+// simdjson_fastfloat_clang_really_inline.
 template <typename T, typename UC>
-SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
+simdjson_fastfloat_clang_really_inline SIMDJSON_FASTFLOAT_CONSTEXPR20 from_chars_result_t<UC>
 from_chars_int_advanced(UC const *first, UC const *last, T &value,
                         parse_options_t<UC> options) noexcept {
 
