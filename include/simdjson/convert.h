@@ -41,6 +41,9 @@ private:
 	template <typename T>
 	static constexpr bool views_document = std::is_same_v<T, ondemand::array> || std::is_same_v<T, ondemand::object>
 		|| std::is_same_v<T, ondemand::value> || std::is_same_v<T, ondemand::document_reference>
+#if SIMDJSON_SUPPORTS_CHAR8_T
+		|| std::is_same_v<T, std::u8string_view>
+#endif
 		|| std::is_same_v<T, std::string_view>;
 public:
 	explicit auto_parser(parser_type &&parser, ondemand::document &&doc) noexcept requires(!std::is_pointer_v<parser_type>);
