@@ -284,6 +284,7 @@ inline void structure_analyzer::analyze_array(const dom::array& arr,
   size_t children_inline_sum = 0;
   size_t max_child_complexity = 0;
   size_t max_child_len = 0;
+  size_t max_row_child_count = 0;
   table_column_type elem_common = table_column_type::unknown;
   bool saw_null = false;
   const size_t comma_len = current_opts_->comma_padding ? 2 : 1; // ", " or ","
@@ -305,6 +306,10 @@ inline void structure_analyzer::analyze_array(const dom::array& arr,
     }
     if (child_metrics.estimated_inline_len > max_child_len) {
       max_child_len = child_metrics.estimated_inline_len;
+    }
+    const size_t row_children = static_cast<size_t>(child_metrics.child_count);
+    if (row_children > max_row_child_count) {
+      max_row_child_count = row_children;
     }
 
     table_column_type t = classify_table_value(child.type());
@@ -371,8 +376,8 @@ inline void structure_analyzer::analyze_array(const dom::array& arr,
       }
     } else if (!saw_null && (elem_common == table_column_type::object ||
                              elem_common == table_column_type::array)) {
-      if (check_array_uniformity(arr, node_idx, depth, elem_common, max_child_len,
-                                 children_inline_sum)) {
+      if (check_array_uniformity(arr, node_idx, depth, elem_common, max_child_complexity,
+                                 max_child_len, max_row_child_count, children_inline_sum)) {
         nodes_[node_idx].flags |= element_metrics::flag_is_uniform_array;
       }
     }
@@ -465,15 +470,26 @@ inline size_t structure_analyzer::estimate_number_length(double d, uint32_t& out
   }
   // Must match base_formatter::number(double), which serializes finite values
   // with internal::to_chars (shortest round-trip). Cache the formatted bytes
-  // directly in double_cache_ so format_scalar can copy them without running
-  // to_chars twice.
+  // inline for small documents and spill to double_cache_ for larger ones so
+  // format_scalar can copy them without running to_chars twice.
   const size_t offset = double_cache_size_;
-  if (simdjson_unlikely(offset + simdjson::internal::to_chars_buffer_size > double_cache_.size())) {
-    const size_t min_size = offset + simdjson::internal::to_chars_buffer_size;
-    const size_t doubled = double_cache_.empty() ? 4096 : double_cache_.size() * 2;
-    double_cache_.resize(min_size < doubled ? doubled : min_size);
+  const size_t needed = offset + simdjson::internal::to_chars_buffer_size;
+  char *start;
+  if (double_cache_.empty() && needed <= inline_double_cache_capacity) {
+    start = double_cache_inline_ + offset;
+  } else {
+    if (double_cache_.empty()) {
+      const size_t initial_cap = needed < 512 ? 512 : needed;
+      double_cache_.resize(initial_cap);
+      if (offset > 0) {
+        std::memcpy(double_cache_.data(), double_cache_inline_, offset);
+      }
+    } else if (simdjson_unlikely(needed > double_cache_.size())) {
+      const size_t doubled = double_cache_.size() * 2;
+      double_cache_.resize(needed < doubled ? doubled : needed);
+    }
+    start = double_cache_.data() + offset;
   }
-  char *start = double_cache_.data() + offset;
   char *end = simdjson::internal::to_chars(start, start + simdjson::internal::to_chars_buffer_size, d);
   const size_t len = static_cast<size_t>(end - start);
   if (simdjson_likely(offset < fractured_no_node32)) {
@@ -516,17 +532,20 @@ inline void structure_analyzer::init_object_column(table_column& col, std::strin
   const bool colon_pad = current_opts_->colon_padding;
   col.key.assign(key.data(), key.size());
   col.has_key = true;
-  const size_t escaped_len = escape_best::escaped_string_length(key);
-  col.key_width = 2 + escaped_len;
-  col.formatted_key.resize(col.key_width + (colon_pad ? 2 : 1));
+  // write_string_escaped requires up to 6 bytes per input byte because
+  // escape_json_char always writes 6 bytes for any control character.
+  col.formatted_key.resize(6 * key.size() + 4);
   char* dst = &col.formatted_key[0];
   *dst++ = '"';
-  dst += escape_best::write_string_escaped(key, dst);
+  const size_t escaped_len = escape_best::write_string_escaped(key, dst);
+  dst += escaped_len;
   *dst++ = '"';
   *dst++ = ':';
   if (colon_pad) {
     *dst++ = ' ';
   }
+  col.key_width = 2 + escaped_len;
+  col.formatted_key.resize(static_cast<size_t>(dst - col.formatted_key.data()));
 }
 
 struct vector_row_source {
@@ -561,7 +580,6 @@ struct array_row_source {
 template <typename RowSource>
 inline void structure_analyzer::build_table_columns_impl(
     const RowSource& rows,
-    size_t row_count,
     table_column_type common,
     std::vector<table_column>& out_columns,
     table_column_map& out_key_index,
@@ -574,6 +592,7 @@ inline void structure_analyzer::build_table_columns_impl(
   const size_t comma_len = current_opts_->comma_padding ? 2 : 1;
   size_t min_row_width = 2; // "{}" or "[]"
   bool aborted = false;
+  std::vector<size_t> column_counts;
 
   // Pass 1: discover columns, detect duplicate keys, and compute column types
   // and plain_widths directly without allocating per-column value vectors for
@@ -609,6 +628,7 @@ inline void structure_analyzer::build_table_columns_impl(
           init_object_column(col, field.key);
           out_key_index.insert(field.key, col_idx);
           column_last_row.push_back(0);
+          column_counts.push_back(0);
           min_row_width += col.formatted_key.size() + 1 + (col_idx > 0 ? comma_len : 0);
           if (width_limit != fractured_no_node && min_row_width > width_limit) {
             aborted = true;
@@ -625,6 +645,7 @@ inline void structure_analyzer::build_table_columns_impl(
           return false;
         }
         column_last_row[col_idx] = row;
+        column_counts[col_idx]++;
 
         table_column& col = out_columns[col_idx];
         table_column_type vt = classify_table_value(field.value.type());
@@ -658,12 +679,14 @@ inline void structure_analyzer::build_table_columns_impl(
       for (dom::element item : sub_arr) {
         if (out_columns.size() <= idx) {
           out_columns.emplace_back();
+          column_counts.push_back(0);
           min_row_width += 1 + (idx > 0 ? comma_len : 0);
           if (width_limit != fractured_no_node && min_row_width > width_limit) {
             aborted = true;
             return false;
           }
         }
+        column_counts[idx]++;
         table_column& col = out_columns[idx];
         table_column_type vt = classify_table_value(item.type());
         if (vt != table_column_type::unknown) {
@@ -702,12 +725,13 @@ inline void structure_analyzer::build_table_columns_impl(
     return;
   }
 
-  // Pass 2 (only when nested columns exist): gather values solely for nested columns.
+  // Pass 2 (only when nested columns exist): gather values solely for nested
+  // columns, reserving only each column's actual occurrence count.
   std::vector<std::vector<std::pair<dom::element, size_t>>> nested_values(out_columns.size());
   for (size_t i = 0; i < out_columns.size(); i++) {
     if (out_columns[i].type == table_column_type::object ||
         out_columns[i].type == table_column_type::array) {
-      nested_values[i].reserve(row_count);
+      nested_values[i].reserve(column_counts[i]);
     }
   }
 
@@ -808,7 +832,7 @@ inline void structure_analyzer::build_table_columns(
   }
 
   vector_row_source src{values};
-  build_table_columns_impl(src, values.size(), common, out_columns, out_key_index,
+  build_table_columns_impl(src, common, out_columns, out_key_index,
                            out_is_nested, width_limit);
 }
 
@@ -816,7 +840,9 @@ inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
                                                         size_t node_idx,
                                                         size_t depth,
                                                         table_column_type common,
+                                                        size_t max_child_complexity,
                                                         size_t max_child_len,
+                                                        size_t max_row_child_count,
                                                         size_t children_inline_sum) {
   const size_t row_indent_width = (depth + 1) * current_opts_->indent_spaces;
   const size_t budget = (row_indent_width + 1 >= current_opts_->max_total_line_length)
@@ -824,6 +850,7 @@ inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
   const size_t row_pack_space = (row_indent_width >= current_opts_->max_total_line_length)
       ? 0 : current_opts_->max_total_line_length - row_indent_width;
   const size_t comma_len = current_opts_->comma_padding ? 2 : 1;
+  const size_t colon_len = current_opts_->colon_padding ? 2 : 1;
 
   const element_metrics& m = nodes_[node_idx];
   const size_t first_child = static_cast<size_t>(m.first_child);
@@ -834,10 +861,22 @@ inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
       child_count >= current_opts_->min_compact_array_row_items &&
       (comma_len + children_inline_sum / child_count) * current_opts_->min_compact_array_row_items <= row_pack_space;
 
-  // If the widest single row already exceeds the line budget (allowing 2 chars
-  // for simple vs nested bracket padding), neither table nor aligned compact
-  // multiline can fit.
-  if (current_opts_->min_compact_array_row_items >= 1 && max_child_len > budget + 2) {
+  // Compute a provable lower bound on the final table row width that holds
+  // regardless of bracket-padding differences inside nested cells:
+  // - For flat rows (max_child_complexity == 1), every cell is a scalar, so
+  //   table_row_is_nested is always false and table_row_width >= max_child_len.
+  // - For nested rows (max_child_complexity >= 2), each column still takes at
+  //   least 1 value char (plus empty key + colon for objects) and a separator.
+  size_t min_possible_row_width = 2;
+  if (max_child_complexity == 1) {
+    min_possible_row_width = max_child_len;
+  } else if (max_row_child_count > 0) {
+    const size_t min_col_width = (common == table_column_type::object) ? (colon_len + 3) : 1;
+    min_possible_row_width = 2 + max_row_child_count * min_col_width +
+                             (max_row_child_count - 1) * comma_len;
+  }
+
+  if (current_opts_->min_compact_array_row_items >= 1 && min_possible_row_width > budget) {
     if (!non_uniform_compact_possible) {
       return false;
     }
@@ -860,7 +899,7 @@ inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
 
   table_metrics tm;
   array_row_source src{arr, first_child, child_count};
-  build_table_columns_impl(src, child_count, common, tm.columns, tm.key_index,
+  build_table_columns_impl(src, common, tm.columns, tm.key_index,
                            tm.is_nested, width_limit);
   if (tm.columns.empty()) {
     return false;
@@ -1057,10 +1096,6 @@ simdjson_inline size_t fractured_formatter::size() const noexcept {
   return buffer.str().size();
 }
 
-simdjson_inline void fractured_formatter::truncate(size_t new_size) noexcept {
-  buffer.set_end(buffer.str().data() + new_size);
-}
-
 inline void fractured_formatter::set_layout_mode(layout_mode mode) {
   current_layout_ = mode;
 }
@@ -1090,6 +1125,11 @@ inline fractured_string_builder::fractured_string_builder(const fractured_json_o
 
 inline void fractured_string_builder::reserve_for_metrics(const element_metrics& metrics) {
   const size_t est = metrics.estimated_inline_len;
+  // Keep small documents inside base_formatter's 64-byte inline buffer without
+  // forcing a heap allocation.
+  if (est < 48) {
+    return;
+  }
   const size_t extra = (est >> 2) + 64;
   if (est <= (~size_t(0)) - extra) {
     format_.reserve(est + extra);
@@ -1097,6 +1137,13 @@ inline void fractured_string_builder::reserve_for_metrics(const element_metrics&
 }
 
 inline void fractured_string_builder::append(const dom::element& value) {
+  // Fast path for scalar roots: avoid allocating the metrics arena or output buffer.
+  const dom::element_type t = value.type();
+  if (t != dom::element_type::ARRAY && t != dom::element_type::OBJECT) {
+    format_scalar(value, element_metrics{});
+    return;
+  }
+
   // Phase 1: Analyze structure (metrics arena is built recursively)
   size_t root_idx = analyzer_.analyze(value, options_);
   const element_metrics& root_metrics = analyzer_.node_at(root_idx);
@@ -1450,18 +1497,29 @@ inline void fractured_string_builder::format_table_object_row(
     format_.print_space();
   }
 
-  // Zero-scratch fast path when the row has all columns in canonical order.
+  // Check key order before writing anything so out-of-order rows never format
+  // nested cells twice (which would be exponential in nesting depth).
+  bool in_order = false;
   if (row_metrics.child_count == num_columns) {
-    const size_t saved_size = format_.size();
-    const size_t first_child = static_cast<size_t>(row_metrics.first_child);
-    size_t col_idx = 0;
-    bool in_order = true;
+    in_order = true;
+    size_t check_idx = 0;
     for (dom::key_value_pair field : obj) {
-      const table_column& column = columns[col_idx];
-      if (simdjson_unlikely(field.key != column.key)) {
+      if (simdjson_unlikely(check_idx >= num_columns || field.key != columns[check_idx].key)) {
         in_order = false;
         break;
       }
+      check_idx++;
+    }
+    if (check_idx != num_columns) {
+      in_order = false;
+    }
+  }
+
+  if (in_order) {
+    const size_t first_child = static_cast<size_t>(row_metrics.first_child);
+    size_t col_idx = 0;
+    for (dom::key_value_pair field : obj) {
+      const table_column& column = columns[col_idx];
       format_.chars(column.formatted_key.data(),
                     column.formatted_key.data() + column.formatted_key.size());
       const bool needs_comma = (col_idx + 1 < num_columns);
@@ -1492,14 +1550,11 @@ inline void fractured_string_builder::format_table_object_row(
       }
       col_idx++;
     }
-    if (in_order && col_idx == num_columns) {
-      if (pad) {
-        format_.print_space();
-      }
-      format_.end_object();
-      return;
+    if (pad) {
+      format_.print_space();
     }
-    format_.truncate(saved_size);
+    format_.end_object();
+    return;
   }
 
   // General path for sparse or out-of-order rows: single O(C) pass using

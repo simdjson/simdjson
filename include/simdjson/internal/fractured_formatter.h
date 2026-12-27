@@ -40,9 +40,6 @@ public:
   /** Current byte count written to the backing buffer. */
   simdjson_inline size_t size() const noexcept;
 
-  /** Rewind the backing buffer to a previously recorded size. */
-  simdjson_inline void truncate(size_t new_size) noexcept;
-
   /** Set the current layout mode */
   void set_layout_mode(layout_mode mode);
 

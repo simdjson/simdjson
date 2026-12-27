@@ -251,7 +251,8 @@ public:
     if (metrics.has_double_cache()) {
       const size_t offset = static_cast<size_t>(metrics.first_child);
       if (offset + metrics.estimated_inline_len <= double_cache_size_) {
-        return std::string_view(double_cache_.data() + offset, metrics.estimated_inline_len);
+        const char* base = double_cache_.empty() ? double_cache_inline_ : double_cache_.data();
+        return std::string_view(base + offset, metrics.estimated_inline_len);
       }
     }
     return std::string_view();
@@ -271,11 +272,14 @@ public:
   size_t estimate_string_length(std::string_view s) const;
 
 private:
+  enum : size_t { inline_double_cache_capacity = 128 };
+
   const fractured_json_options* current_opts_ = nullptr;
   std::vector<element_metrics> nodes_{};
   std::vector<table_metrics> tables_{};
   std::vector<char> double_cache_{};
   size_t double_cache_size_ = 0;
+  char double_cache_inline_[inline_double_cache_capacity];
 
   /** Recursive analysis implementation writing into nodes_[node_idx]. */
   void analyze_element(const dom::element& elem, size_t depth, size_t node_idx);
@@ -296,7 +300,8 @@ private:
    * formatting, filling in corresponding metrics.
    */
   bool check_array_uniformity(const dom::array& arr, size_t node_idx, size_t depth,
-                              table_column_type common, size_t max_child_len,
+                              table_column_type common, size_t max_child_complexity,
+                              size_t max_child_len, size_t max_row_child_count,
                               size_t children_inline_sum);
 
   static table_column_type classify_table_value(dom::element_type type) noexcept;
@@ -304,7 +309,6 @@ private:
   /** Shared driver to build table columns from any row sequence (dom::array or vector). */
   template <typename RowSource>
   void build_table_columns_impl(const RowSource& rows,
-                                size_t row_count,
                                 table_column_type common,
                                 std::vector<table_column>& out_columns,
                                 table_column_map& out_key_index,
