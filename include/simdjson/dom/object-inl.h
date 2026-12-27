@@ -192,7 +192,7 @@ inline std::vector<element>& object::get_values(std::vector<element>& out) const
   iterator end_field = end();
   iterator begin_field = begin();
 
-  out.reserve(std::distance(begin_field, end_field));
+  out.reserve(this->size());
   for (iterator field = begin_field; field != end_field; ++field) {
     out.emplace_back(field.value());
   }
