@@ -65,7 +65,7 @@ inline simdjson_warn_unused error_code dom_parser_implementation::set_capacity(s
     return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
   }
   size_t max_structures = rounded_capacity + 9;
-  if(max_structures > SIZE_MAX / sizeof(uint32_t)) { return CAPACITY; }
+  if(max_structures > size_t(PTRDIFF_MAX) / sizeof(uint32_t)) { return CAPACITY; }
   // Allocate before releasing the current buffer so that, on failure, the
   // implementation keeps its previous buffer and capacity. Otherwise a parser
   // that still believes it has room skips reallocation and stage 1 rejects

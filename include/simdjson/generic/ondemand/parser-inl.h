@@ -29,8 +29,9 @@ simdjson_warn_unused simdjson_inline error_code parser::allocate(size_t new_capa
   if (string_buf && new_capacity <= capacity() && new_max_depth <= max_depth()) { return SUCCESS; }
 
   // string_capacity copied from document::allocate
-  if (5 * (new_capacity / 3) + SIMDJSON_PADDING < SIMDJSON_PADDING) {
-    return CAPACITY; // overflow, only happen on legacy 32-bit systems with very large capacity
+  // On 32-bit systems, the size could wrap around or exceed PTRDIFF_MAX.
+  if (new_capacity / 3 > (size_t(PTRDIFF_MAX) - SIMDJSON_PADDING - 63) / 5) {
+    return CAPACITY;
   }
   size_t string_capacity = SIMDJSON_ROUNDUP_N(5 * (new_capacity / 3) + SIMDJSON_PADDING, 64);
   simdjson::internal::allocated_array<uint8_t> new_string_buf;
@@ -40,6 +41,7 @@ simdjson_warn_unused simdjson_inline error_code parser::allocate(size_t new_capa
   if (!new_start_positions) { return MEMALLOC; }
   // There is at most one structural index per byte.
   const size_t new_string_reads_size = new_capacity + 1;
+  if (new_string_reads_size > size_t(PTRDIFF_MAX) / sizeof(uint32_t)) { return CAPACITY; }
   std::unique_ptr<uint32_t[]> new_string_reads(new (std::nothrow) uint32_t[new_string_reads_size]());
   if (!new_string_reads) { return MEMALLOC; }
 #endif
