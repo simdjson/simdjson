@@ -2028,6 +2028,12 @@ The same holds for an `ondemand::array`, `ondemand::object` or `ondemand::value`
 obtained with `get()`, `result()`, `optional()` or a conversion: reading one from
 the temporary `simdjson::from(json)` does not compile.
 
+Reading an `std::string_view` from the temporary `simdjson::from(json)` does not compile
+either: the string is stored in a parser that the next call to `simdjson::from` reuses.
+Use `std::string` instead. The same problem arises with a type that contains `std::string_view`
+instances (e.g., `std::vector<std::string_view>`), but it is not detected: do not use such
+types with `simdjson::from(json)`.
+
 Standard STL types are supported:
 
 

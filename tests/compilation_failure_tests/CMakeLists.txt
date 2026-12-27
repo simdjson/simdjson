@@ -60,10 +60,11 @@ set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY WI
 set_property(TEST dangling_padded_input_stdstring_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "deleted")
 
 # An array, object or value taken from the temporary returned by simdjson::from
-# would point into a destroyed document. simdjson::from needs C++20; we match
+# would point into a destroyed document, and a std::string_view into a parser
+# that the next simdjson::from reuses. simdjson::from needs C++20; we match
 # "deleted" so that the test cannot pass because of some unrelated error.
 if("cxx_std_20" IN_LIST CMAKE_CXX_COMPILE_FEATURES)
-  foreach(name dangling_from_array dangling_from_get)
+  foreach(name dangling_from_array dangling_from_get dangling_from_string_view)
     add_dual_compile_test(${name})
     target_compile_features(${name}_should_compile PRIVATE cxx_std_20)
     target_compile_features(${name}_should_not_compile PRIVATE cxx_std_20)
