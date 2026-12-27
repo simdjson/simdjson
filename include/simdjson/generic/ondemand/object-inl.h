@@ -109,10 +109,10 @@ simdjson_flatten simdjson_inline for_each_result object::for_each(Func&& on_matc
     std::size_t idx;
     if constexpr (Selector::window.ok) {
       // A window selector confirms a key from its raw bytes alone (the closing
-      // quote bounds it), so we take the length-free path: field_key (no backward
-      // scan, mirroring the ordered find_field) feeding match_raw(raw_json_string).
-      if ((error = it.field_key().get(key))) { it.abandon(); return {error, matched}; }
-      if ((error = it.field_value())) { it.abandon(); return {error, matched}; }
+      // quote bounds it), so we take the length-free path: field_key_and_colon
+      // checks for "key": and advances to the value in one step, feeding
+      // match_raw(raw_json_string).
+      if ((error = it.field_key_and_colon(key))) { it.abandon(); return {error, matched}; }
       idx = Selector::match_raw(key);
     } else {
       // Otherwise derive the key length from the structural index (the following
