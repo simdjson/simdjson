@@ -61,7 +61,7 @@ concept constructible_from_string_view = std::is_constructible_v<T, std::string_
 #if SIMDJSON_STATIC_REFLECTION
                                         // In C++20, T(sv) initializes the first member of an aggregate: such
                                         // a structure is deserialized member by member, not as a string.
-                                        && !std::is_aggregate_v<T>
+                                        && !(std::is_aggregate_v<T> && std::is_class_v<T>)
 #endif // SIMDJSON_STATIC_REFLECTION
                                         && !optional_type<T>;
 
@@ -77,7 +77,7 @@ concept constructible_from_u8string_view = std::is_constructible_v<T, std::u8str
                                         && !std::is_constructible_v<T, std::string_view>
                                         && std::is_default_constructible_v<T>
 #if SIMDJSON_STATIC_REFLECTION
-                                        && !std::is_aggregate_v<T>
+                                        && !(std::is_aggregate_v<T> && std::is_class_v<T>)
 #endif // SIMDJSON_STATIC_REFLECTION
                                         && !optional_type<T>;
 #endif // SIMDJSON_SUPPORTS_CHAR8_T

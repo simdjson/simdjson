@@ -38,6 +38,19 @@ struct ViewFirst {
   uint64_t id{};
 };
 
+// A union is not deserialized member by member: it is read as a string.
+union ViewUnion {
+  std::string_view text{};
+  uint64_t number;
+};
+
+#if SIMDJSON_SUPPORTS_CHAR8_T
+union U8ViewUnion {
+  std::u8string_view text{};
+  uint64_t number;
+};
+#endif
+
 class MyDate {
 public:
     void assign(std::string_view str) {
@@ -951,6 +964,24 @@ bool string_view_first_member() {
   ASSERT_EQUAL(record.id, 3);
   TEST_SUCCEED();
 }
+
+bool string_view_first_union() {
+  TEST_START();
+  auto json = R"("abc")"_padded;
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(json).get(doc));
+  ViewUnion token;
+  ASSERT_SUCCESS(doc.get(token));
+  ASSERT_EQUAL(token.text, "abc");
+#if SIMDJSON_SUPPORTS_CHAR8_T
+  ASSERT_SUCCESS(parser.iterate(json).get(doc));
+  U8ViewUnion u8token;
+  ASSERT_SUCCESS(doc.get(u8token));
+  ASSERT_TRUE(u8token.text == u8"abc");
+#endif
+  TEST_SUCCEED();
+}
 #endif // SIMDJSON_STATIC_REFLECTION && SIMDJSON_SUPPORTS_CONCEPTS
 
 bool run() {
@@ -959,7 +990,7 @@ bool run() {
       missing_key_optional_player() && missing_key_player() && meeting_time_test() && meeting_test() && bad_player() && good_player() && complicated_weather_test() &&
 #endif
 #if SIMDJSON_STATIC_REFLECTION && SIMDJSON_SUPPORTS_CONCEPTS
-      string_view_first_member() &&
+      string_view_first_member() && string_view_first_union() &&
 #endif
 #if SIMDJSON_SUPPORTS_CONCEPTS
       simple_no_except() &&
