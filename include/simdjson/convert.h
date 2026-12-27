@@ -40,7 +40,11 @@ private:
 	};
 	template <typename T>
 	static constexpr bool views_document = std::is_same_v<T, ondemand::array> || std::is_same_v<T, ondemand::object>
-		|| std::is_same_v<T, ondemand::value> || std::is_same_v<T, ondemand::document_reference>;
+		|| std::is_same_v<T, ondemand::value> || std::is_same_v<T, ondemand::document_reference>
+#if SIMDJSON_SUPPORTS_CHAR8_T
+		|| std::is_same_v<T, std::u8string_view>
+#endif
+		|| std::is_same_v<T, std::string_view>;
 public:
 	explicit auto_parser(parser_type &&parser, ondemand::document &&doc) noexcept requires(!std::is_pointer_v<parser_type>);
 	explicit auto_parser(parser_type &&parser, padded_string_view const str) noexcept requires(!std::is_pointer_v<parser_type>);
@@ -59,6 +63,7 @@ public:
 	// An array, an object, a value or a document_reference points into the document
 	// held by this auto_parser, so it cannot be taken from a temporary:
 	// simdjson::from(json).array() would dangle once the full-expression ends.
+	// A std::string_view points into the parser, which the next simdjson::from reuses.
 	template <typename T>
 	simdjson_warn_unused simdjson_inline simdjson_result<T> result() & noexcept(is_nothrow_gettable<T>);
 	template <typename T>
