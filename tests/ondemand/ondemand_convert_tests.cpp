@@ -33,6 +33,11 @@ static_assert(!simdjson::internal::direct::appendable_container_of<std::vector<f
 
 #if SIMDJSON_STATIC_REFLECTION
 
+struct ViewFirst {
+  std::string_view name{};
+  uint64_t id{};
+};
+
 class MyDate {
 public:
     void assign(std::string_view str) {
@@ -933,10 +938,28 @@ bool test_to_vs_from_equivalence() {
 }
 
 #endif // SIMDJSON_EXCEPTIONS
+#if SIMDJSON_STATIC_REFLECTION && SIMDJSON_SUPPORTS_CONCEPTS
+bool string_view_first_member() {
+  TEST_START();
+  auto json = R"({"name":"a\nb","id":3})"_padded;
+  simdjson::ondemand::parser parser;
+  simdjson::ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(json).get(doc));
+  ViewFirst record;
+  ASSERT_SUCCESS(doc.get(record));
+  ASSERT_EQUAL(record.name, "a\nb");
+  ASSERT_EQUAL(record.id, 3);
+  TEST_SUCCEED();
+}
+#endif // SIMDJSON_STATIC_REFLECTION && SIMDJSON_SUPPORTS_CONCEPTS
+
 bool run() {
   return
 #if SIMDJSON_STATIC_REFLECTION && SIMDJSON_EXCEPTIONS && SIMDJSON_SUPPORTS_CONCEPTS
       missing_key_optional_player() && missing_key_player() && meeting_time_test() && meeting_test() && bad_player() && good_player() && complicated_weather_test() &&
+#endif
+#if SIMDJSON_STATIC_REFLECTION && SIMDJSON_SUPPORTS_CONCEPTS
+      string_view_first_member() &&
 #endif
 #if SIMDJSON_SUPPORTS_CONCEPTS
       simple_no_except() &&
