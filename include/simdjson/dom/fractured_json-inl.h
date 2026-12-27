@@ -155,6 +155,10 @@ inline size_t structure_analyzer::analyze_array(const dom::array& arr,
                                                  const fractured_json_options& opts) {
   clear();
   current_opts_ = &opts;
+  const size_t count = arr.size();
+  if (count < internal::JSON_COUNT_MASK) {
+    nodes_.reserve(1 + count);
+  }
   nodes_.emplace_back();
   analyze_array(arr, 0, 0);
   return 0;
@@ -164,6 +168,10 @@ inline size_t structure_analyzer::analyze_object(const dom::object& obj,
                                                   const fractured_json_options& opts) {
   clear();
   current_opts_ = &opts;
+  const size_t count = obj.size();
+  if (count < internal::JSON_COUNT_MASK) {
+    nodes_.reserve(1 + count);
+  }
   nodes_.emplace_back();
   analyze_object(obj, 0, 0);
   return 0;
@@ -1137,23 +1145,35 @@ inline void fractured_string_builder::reserve_for_metrics(const element_metrics&
 }
 
 inline void fractured_string_builder::append(const dom::element& value) {
-  // Fast path for scalar roots: avoid allocating the metrics arena or output buffer.
-  const dom::element_type t = value.type();
-  if (t != dom::element_type::ARRAY && t != dom::element_type::OBJECT) {
-    format_scalar(value, element_metrics{});
-    return;
+  // Fast path for scalar roots and delegation to container overloads (which
+  // also fast-path empty containers and pre-reserve root arena slots).
+  switch (value.type()) {
+    case dom::element_type::ARRAY: {
+      dom::array arr;
+      if (value.get_array().get(arr) == SUCCESS) {
+        append(arr);
+      }
+      return;
+    }
+    case dom::element_type::OBJECT: {
+      dom::object obj;
+      if (value.get_object().get(obj) == SUCCESS) {
+        append(obj);
+      }
+      return;
+    }
+    default:
+      format_scalar(value, element_metrics{});
+      return;
   }
-
-  // Phase 1: Analyze structure (metrics arena is built recursively)
-  size_t root_idx = analyzer_.analyze(value, options_);
-  const element_metrics& root_metrics = analyzer_.node_at(root_idx);
-  reserve_for_metrics(root_metrics);
-
-  // Phase 2: Format using metrics arena
-  format_element(value, root_metrics, 0);
 }
 
 inline void fractured_string_builder::append(const dom::array& value) {
+  if (value.size() == 0) {
+    format_.start_array();
+    format_.end_array();
+    return;
+  }
   size_t root_idx = analyzer_.analyze_array(value, options_);
   const element_metrics& metrics = analyzer_.node_at(root_idx);
   reserve_for_metrics(metrics);
@@ -1161,6 +1181,11 @@ inline void fractured_string_builder::append(const dom::array& value) {
 }
 
 inline void fractured_string_builder::append(const dom::object& value) {
+  if (value.size() == 0) {
+    format_.start_object();
+    format_.end_object();
+    return;
+  }
   size_t root_idx = analyzer_.analyze_object(value, options_);
   const element_metrics& metrics = analyzer_.node_at(root_idx);
   reserve_for_metrics(metrics);
