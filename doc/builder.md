@@ -449,7 +449,7 @@ void tag_invoke(serialize_tag, builder_type &builder, const Car& car) {
 
 ### Pretty formatted (fractured JSON)
 
-In some instances, you may want your JSON to be more readable. For this pupose, we also
+In some instances, you may want your JSON to be more readable. For this purpose, we also
 support the Fractured JSON standard.
 
 ```Cpp
