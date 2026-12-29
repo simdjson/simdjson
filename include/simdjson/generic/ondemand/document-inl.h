@@ -469,6 +469,24 @@ simdjson_warn_unused simdjson_inline error_code document::consume() noexcept {
   return error;
 }
 
+namespace details {
+// Scans a JSON string token byte by byte, returning the position after its
+// closing quote. Kept out of line so that dense escapes do not slow down the
+// SIMD scan in document::raw_json.
+simdjson_never_inline const uint8_t *
+raw_json_string_end_scalar(const uint8_t *p, const uint8_t *end) noexcept {
+  while(p < end) {
+    uint8_t c = *p++;
+    if(c == '\\') {
+      p++;
+    } else if(c == '"') {
+      break;
+    }
+  }
+  return p > end ? end : p;
+}
+} // namespace details
+
 simdjson_inline simdjson_result<std::string_view> document::raw_json() noexcept {
   auto _iter = get_root_value_iterator();
   const uint8_t * starting_point{_iter.peek_start()};
@@ -488,15 +506,37 @@ simdjson_inline simdjson_result<std::string_view> document::raw_json() noexcept 
     const uint8_t * next_token{iter.unsafe_pointer()};
     final_point = starting_point + 1;
     if(*starting_point == '"') {
-      while(final_point < next_token) {
-        uint8_t c = *final_point++;
-        if(c == '\\') {
-          final_point++;
-        } else if(c == '"') {
+      const std::string_view raw(reinterpret_cast<const char *>(starting_point),
+                                 size_t(next_token - starting_point));
+      size_t pos = 1;
+      size_t dense_escapes = 0;
+      while(pos < raw.size()) {
+        const size_t search_from = pos;
+        pos = simdjson::internal::escape_best::finder::find(raw, pos);
+        if(pos >= raw.size()) { break; }
+        const char c = raw[pos];
+        if(c == '"') {
+          pos++;
           break;
         }
+        // A backslash escapes the next byte; a control byte is an ordinary
+        // byte of the raw token here.
+        pos += (c == '\\') ? 2 : 1;
+        if(pos > raw.size()) { break; }
+        if(pos - search_from < 32) {
+          if(++dense_escapes >= 2) {
+            // Escapes are dense: finish with the scalar loop instead of
+            // restarting the SIMD scan every few bytes.
+            const uint8_t *p = details::raw_json_string_end_scalar(starting_point + pos, next_token);
+            pos = size_t(p - starting_point);
+            break;
+          }
+        } else {
+          dense_escapes = 0;
+        }
       }
-      if(final_point > next_token) { final_point = next_token; }
+      if(pos > raw.size()) { pos = raw.size(); }
+      final_point = starting_point + pos;
     } else {
       while(final_point < next_token && !jsoncharutils::is_structural_or_whitespace(*final_point)
             && *final_point != '"' && *final_point != 0x1E && *final_point != 0) {
