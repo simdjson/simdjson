@@ -245,6 +245,23 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string(const uint8_t *src, u
   }
 }
 
+// The end of a string within the final SIMDJSON_PADDING bytes: copies what remains into a
+// space-padded scratch (spaces are neither quote nor backslash, so they do not
+// disturb matching) and lets the regular parser finish from there. The closing
+// quote is within `remaining` (< SIMDJSON_PADDING), so parse_string finds it in
+// the chunk starting at some offset <= remaining and reads at most
+// BYTES_PROCESSED (<= SIMDJSON_PADDING) further -- i.e. under 2*SIMDJSON_PADDING.
+// We size at 3x for a comfortable margin (the unicode look-ahead reads a few
+// extra bytes past an escape).
+// Out of line, because only the last strings of a document need it, and the buffer.
+simdjson_warn_unused simdjson_never_inline uint8_t *parse_string_tail(const uint8_t *src, uint8_t *dst, bool allow_replacement, const uint8_t *buf_end) {
+  uint8_t scratch[SIMDJSON_PADDING * 3];
+  const size_t remaining = size_t(buf_end - src); // < SIMDJSON_PADDING
+  std::memset(scratch, ' ', sizeof(scratch));
+  std::memcpy(scratch, src, remaining);
+  return parse_string(scratch, dst, allow_replacement);
+}
+
 /**
  * Bounds-safe variant of parse_string for input buffers that are NOT padded to
  * len + SIMDJSON_PADDING bytes. `buf_end` is one past the last readable input
@@ -272,7 +289,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
   // chunk start. The +12 margin ensures that even on kernels where
   // BYTES_PROCESSED == SIMDJSON_PADDING (e.g. icelake) the 4-byte read stays
   // in-bounds. The scratch fallback (3*PAD) is already safe.
-  while (src + SIMDJSON_PADDING + 12 <= buf_end) {
+  while (simdjson_likely(src + SIMDJSON_PADDING + 12 <= buf_end)) {
     auto b = backslash_and_quote{};
     auto bs_quote = b.copy_and_find(src, dst);
     if (bs_quote.has_quote_first()) {
@@ -305,19 +322,7 @@ simdjson_warn_unused simdjson_inline uint8_t *parse_string_safe(const uint8_t *s
       dst += backslash_and_quote::BYTES_PROCESSED;
     }
   }
-  // Within the final SIMDJSON_PADDING bytes: copy what remains into a
-  // space-padded scratch (spaces are neither quote nor backslash, so they do not
-  // disturb matching) and let the regular parser finish from there. The closing
-  // quote is within `remaining` (< SIMDJSON_PADDING), so parse_string finds it in
-  // the chunk starting at some offset <= remaining and reads at most
-  // BYTES_PROCESSED (<= SIMDJSON_PADDING) further -- i.e. under 2*SIMDJSON_PADDING.
-  // We size at 3x for a comfortable margin (the unicode look-ahead reads a few
-  // extra bytes past an escape).
-  uint8_t scratch[SIMDJSON_PADDING * 3];
-  const size_t remaining = size_t(buf_end - src); // < SIMDJSON_PADDING
-  std::memset(scratch, ' ', sizeof(scratch));
-  std::memcpy(scratch, src, remaining);
-  return parse_string(scratch, dst, allow_replacement);
+  return parse_string_tail(src, dst, allow_replacement, buf_end);
 }
 
 simdjson_warn_unused simdjson_inline uint8_t *parse_wobbly_string(const uint8_t *src, uint8_t *dst) {

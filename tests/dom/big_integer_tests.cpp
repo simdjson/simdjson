@@ -125,6 +125,29 @@ namespace big_integer_tests {
     TEST_SUCCEED();
   }
 
+  // Close to the end of an unpadded document, numbers are parsed from a copy. The strings behind them show whether the
+  // position in the string buffer came back.
+  bool unpadded_big_integers_before_strings() {
+    TEST_START();
+    dom::parser parser;
+    parser.number_as_string(true);
+    const std::string text = R"(["first",12345678901234567890123,"second",7,-98765432109876543210,1.5,"third"])";
+    for (size_t spaces = 0; spaces <= 2 * SIMDJSON_PADDING; ++spaces) {
+      const std::string json = text + std::string(spaces, ' ');
+      const std::vector<uint8_t> unpadded(json.begin(), json.end());
+      dom::element doc;
+      ASSERT_SUCCESS(parser.parse_unpadded(unpadded.data(), unpadded.size()).get(doc));
+      ASSERT_RESULT(doc.at(0).get_string(), std::string_view("first"));
+      ASSERT_RESULT(doc.at(1).get_bigint(), std::string_view("12345678901234567890123"));
+      ASSERT_RESULT(doc.at(2).get_string(), std::string_view("second"));
+      ASSERT_RESULT(doc.at(3).get_int64(), int64_t(7));
+      ASSERT_RESULT(doc.at(4).get_bigint(), std::string_view("-98765432109876543210"));
+      ASSERT_RESULT(doc.at(5).get_double(), 1.5);
+      ASSERT_RESULT(doc.at(6).get_string(), std::string_view("third"));
+    }
+    TEST_SUCCEED();
+  }
+
   // A number that is the whole document is parsed from a copy, with a tape position of its own. The last element of
   // the tape and the index of its end in the first one show whether the position came back.
   bool tape_ends_after_root_number() {
@@ -287,6 +310,7 @@ namespace big_integer_tests {
            positive_20_digit_overflow() &&
            big_integer_in_array() &&
            unpadded_big_integer_as_document() &&
+           unpadded_big_integers_before_strings() &&
            tape_ends_after_root_number() &&
            serialization_preserves_digits() &&
            normal_numbers_unaffected() &&

@@ -18,6 +18,13 @@ namespace SIMDJSON_IMPLEMENTATION {
 namespace {
 namespace stage2 {
 
+// Where a builder goes on after a number close to the end of an unpadded document.
+struct number_near_end_result {
+  uint64_t *next_tape_loc;
+  uint8_t *current_string_buf_loc;
+  error_code error;
+};
+
 template <bool UNPADDED>
 struct tape_builder_impl {
   /** Called when a non-empty document starts. */
@@ -68,6 +75,9 @@ struct tape_builder_impl {
 
   simdjson_warn_unused simdjson_inline error_code visit_root_string(json_iterator &iter, const uint8_t *value) noexcept;
   simdjson_warn_unused simdjson_inline error_code visit_root_number(json_iterator &iter, const uint8_t *value) noexcept;
+  simdjson_warn_unused simdjson_inline error_code copy_and_parse_number(json_iterator &iter, const uint8_t *value, size_t len) noexcept;
+  simdjson_warn_unused simdjson_inline error_code visit_number_near_end(json_iterator &iter, const uint8_t *value) noexcept;
+  simdjson_warn_unused static number_near_end_result parse_number_near_end(json_iterator iter, const uint8_t *value, uint64_t *next_tape_loc, uint8_t *current_string_buf_loc) noexcept;
   simdjson_warn_unused simdjson_inline error_code visit_root_true_atom(json_iterator &iter, const uint8_t *value) noexcept;
   simdjson_warn_unused simdjson_inline error_code visit_root_false_atom(json_iterator &iter, const uint8_t *value) noexcept;
   simdjson_warn_unused simdjson_inline error_code visit_root_null_atom(json_iterator &iter, const uint8_t *value) noexcept;
@@ -230,45 +240,68 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
 template <bool UNPADDED>
 simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::visit_number(json_iterator &iter, const uint8_t *value) noexcept {
   iter.log_value("number");
-  const uint8_t *num = value;
-  std::unique_ptr<uint8_t[]> copy{}; // keeps a padded copy of the tail alive when used
   SIMDJSON_IF_CONSTEXPR (UNPADDED) {
-    // numberparsing reads ahead in 8-byte blocks for floats
-    // (is_made_of_eight_digits_fast reads up to 7 bytes past the digits), so a
-    // number whose digits reach the final bytes of an unpadded buffer would read
-    // past it. *(next_structural) is the offset of the token following this
-    // number, hence an upper bound on where the digits end; when that is within
-    // SIMDJSON_PADDING of the end we parse from a space-padded copy of the tail
-    // (mirroring visit_root_number). This fires only for numbers near the end.
+    // numberparsing reads ahead in 8-byte blocks for floats (is_made_of_eight_digits_fast reads
+    // up to 7 bytes past the digits), so a number whose digits reach the final bytes of an unpadded
+    // buffer would read past it. *(next_structural) is the offset of the token following this
+    // number, hence an upper bound on where the digits end.
     if (simdjson_unlikely(*(iter.next_structural) + SIMDJSON_PADDING > iter.dom_parser.len)) {
-      const size_t rl = iter.remaining_len(); // bytes from `value` to the end of the document
-      copy.reset(new (std::nothrow) uint8_t[rl + SIMDJSON_PADDING]);
-      if (copy.get() == nullptr) { return MEMALLOC; }
-      std::memcpy(copy.get(), value, rl);
-      std::memset(copy.get() + rl, ' ', SIMDJSON_PADDING);
-      num = copy.get();
+      return visit_number_near_end(iter, value);
     }
   }
-  error_code err = numberparsing::parse_number(num, tape);
+  error_code err = numberparsing::parse_number(value, tape);
   if (simdjson_unlikely(err == BIGINT_ERROR &&
       iter.dom_parser._number_as_string)) {
     // Write big integer to string buffer using the same format as strings.
     // Scan digits the same way parse_number does (skip optional '-', then digits).
-    const uint8_t *p = num;
+    const uint8_t *p = value;
     if (*p == '-') p++;
     while (numberparsing::is_digit(*p)) p++;
     // The digit run must be terminated by a structural or whitespace character; otherwise the
     // token is malformed (e.g. "123456789123456789123x").
     if (jsoncharutils::is_not_structural_or_whitespace(*p)) { return NUMBER_ERROR; }
-    size_t len = size_t(p - num);
+    size_t len = size_t(p - value);
     tape.append(current_string_buf_loc - iter.dom_parser.string_buf, internal::tape_type::BIGINT);
     uint8_t *dst = current_string_buf_loc + sizeof(uint32_t);
-    memcpy(dst, num, len);
+    memcpy(dst, value, len);
     dst += len;
     on_end_string(dst);
     return SUCCESS;
   }
   return err;
+}
+
+// Parses a number from a space-padded copy of its first len bytes.
+template <bool UNPADDED>
+simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::copy_and_parse_number(json_iterator &iter, const uint8_t *value, size_t len) noexcept {
+  std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
+  if (copy.get() == nullptr) {
+    return MEMALLOC;
+  }
+  std::memcpy(copy.get(), value, len);
+  std::memset(copy.get() + len, ' ', SIMDJSON_PADDING);
+  return visit_number(iter, copy.get());
+}
+
+// Parses a number close to the end of an unpadded document. Out of line, because only the last numbers of
+// a document need it. The positions are passed by value and returned, so that the caller can keep them in
+// registers.
+template <bool UNPADDED>
+simdjson_warn_unused simdjson_never_inline number_near_end_result tape_builder_impl<UNPADDED>::parse_number_near_end(
+    json_iterator iter, const uint8_t *value, uint64_t *next_tape_loc, uint8_t *current_string_buf_loc) noexcept {
+  tape_builder_impl builder(*iter.dom_parser.doc);
+  builder.tape.next_tape_loc = next_tape_loc;
+  builder.current_string_buf_loc = current_string_buf_loc;
+  const error_code error = builder.copy_and_parse_number(iter, value, iter.remaining_len());
+  return {builder.tape.next_tape_loc, builder.current_string_buf_loc, error};
+}
+
+template <bool UNPADDED>
+simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::visit_number_near_end(json_iterator &iter, const uint8_t *value) noexcept {
+  const number_near_end_result result = tape_builder_impl<false>::parse_number_near_end(iter, value, tape.next_tape_loc, current_string_buf_loc);
+  tape.next_tape_loc = result.next_tape_loc;
+  current_string_buf_loc = result.current_string_buf_loc;
+  return result.error;
 }
 
 // Parses a number that is the whole document from a space-padded copy. A new padded builder is enough,
@@ -279,16 +312,9 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
 // type, although it contains no SIMD, and then cannot inline it into a kernel with fewer instruction sets.
 simdjson_warn_unused simdjson_never_inline std::pair<uint64_t *, error_code> copy_and_parse_root_number(
     json_iterator iter, const uint8_t *value, size_t len, uint64_t *next_tape_loc) noexcept {
-  std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
-  if (copy.get() == nullptr) {
-    return {nullptr, MEMALLOC};
-  }
-  std::memcpy(copy.get(), value, len);
-  std::memset(copy.get() + len, ' ', SIMDJSON_PADDING);
-
   tape_builder_impl<false> builder(*iter.dom_parser.doc);
   builder.tape.next_tape_loc = next_tape_loc;
-  const error_code error = builder.visit_number(iter, copy.get());
+  const error_code error = builder.copy_and_parse_number(iter, value, len);
   if (error) {
     return {nullptr, error};
   }
