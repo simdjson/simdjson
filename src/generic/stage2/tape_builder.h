@@ -271,16 +271,24 @@ simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::vis
   return err;
 }
 
-// Parses a number from a space-padded copy of its first len bytes.
+// Parses a number from a space-padded copy of its first len bytes. Only long numbers need an allocation.
 template <bool UNPADDED>
 simdjson_warn_unused simdjson_inline error_code tape_builder_impl<UNPADDED>::copy_and_parse_number(json_iterator &iter, const uint8_t *value, size_t len) noexcept {
-  std::unique_ptr<uint8_t[]> copy(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
-  if (copy.get() == nullptr) {
-    return MEMALLOC;
+  constexpr size_t max_short_len = 64;
+  simdjson_indeterminate uint8_t short_copy[max_short_len + SIMDJSON_PADDING];
+  std::unique_ptr<uint8_t[]> long_copy{};
+  uint8_t *copy = short_copy;
+  if (len > max_short_len) {
+    long_copy.reset(new (std::nothrow) uint8_t[len + SIMDJSON_PADDING]);
+    if (long_copy.get() == nullptr) {
+      return MEMALLOC;
+    }
+    copy = long_copy.get();
   }
-  std::memcpy(copy.get(), value, len);
-  std::memset(copy.get() + len, ' ', SIMDJSON_PADDING);
-  return visit_number(iter, copy.get());
+
+  std::memcpy(copy, value, len);
+  std::memset(copy + len, ' ', SIMDJSON_PADDING);
+  return visit_number(iter, copy);
 }
 
 // Parses a number close to the end of an unpadded document. Out of line, because only the last numbers of
@@ -292,7 +300,8 @@ simdjson_warn_unused simdjson_never_inline number_near_end_result tape_builder_i
   tape_builder_impl builder(*iter.dom_parser.doc);
   builder.tape.next_tape_loc = next_tape_loc;
   builder.current_string_buf_loc = current_string_buf_loc;
-  const error_code error = builder.copy_and_parse_number(iter, value, iter.remaining_len());
+  const size_t len = size_t(*iter.next_structural) - size_t(*(iter.next_structural - 1));
+  const error_code error = builder.copy_and_parse_number(iter, value, len);
   return {builder.tape.next_tape_loc, builder.current_string_buf_loc, error};
 }
 

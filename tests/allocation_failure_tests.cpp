@@ -238,19 +238,31 @@ bool dom_depth_failure() {
   TEST_SUCCEED();
 }
 
-// A number that is the whole document is parsed from a copy.
-bool dom_root_number_failure() {
+// A number that is the whole document, or close to the end of an unpadded one, is parsed from a copy. Only
+// long numbers need an allocation for it.
+bool dom_number_copy_failure() {
   TEST_START();
-  const auto json = "123456789012345678901234"_padded;
-  dom::parser parser;
-  parser.number_as_string(true);
-  for (const bool unpadded : {false, true}) {
+  const std::string number(70, '7');
+  std::string array = "[";
+  array += number;
+  array += "]";
+
+  struct test_case {
+    std::string json;
+    bool unpadded;
+  };
+  const test_case cases[] = {{number, false}, {number, true}, {array, true}};
+
+  for (const test_case &test : cases) {
+    const padded_string json(test.json);
+    dom::parser parser;
+    parser.number_as_string(true);
     const auto parse = [&]() {
-      return unpadded ? parser.parse_unpadded(json.data(), json.size()) : parser.parse(json);
+      return test.unpadded ? parser.parse_unpadded(json.data(), json.size()) : parser.parse(json);
     };
-    ASSERT_RESULT( parse().get_bigint(), std::string_view("123456789012345678901234") );
+    ASSERT_SUCCESS( parse().error() );
     const size_t before = injected;
-    fail_size = json.size() + SIMDJSON_PADDING;
+    fail_size = number.size() + SIMDJSON_PADDING;
     const error_code err = parse().error();
     fail_size = 0;
     if (injected == before) {
@@ -260,7 +272,12 @@ bool dom_root_number_failure() {
       fired++;
       ASSERT_ERROR( err, MEMALLOC );
     }
-    ASSERT_RESULT( parse().get_bigint(), std::string_view("123456789012345678901234") );
+    dom::element element;
+    ASSERT_SUCCESS( parse().get(element) );
+    if (element.is_array()) {
+      ASSERT_SUCCESS( element.at(0).get(element) );
+    }
+    ASSERT_RESULT( element.get_bigint(), std::string_view(number) );
   }
   TEST_SUCCEED();
 }
@@ -370,7 +387,7 @@ bool run() {
          ondemand_depth_failure() &&
          dom_structural_indexes_failure() &&
          dom_depth_failure() &&
-         dom_root_number_failure() &&
+         dom_number_copy_failure() &&
          dom_load_failure();
 }
 
