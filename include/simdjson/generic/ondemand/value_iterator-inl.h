@@ -706,12 +706,12 @@ simdjson_inline simdjson_result<number> value_iterator::get_number() noexcept {
 simdjson_inline simdjson_result<bool> value_iterator::is_root_integer(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("is_root_integer");
-  uint8_t tmpbuf[20+1+1]{}; // <20 digits> is the longest possible unsigned integer
-  tmpbuf[20+1] = '\0'; // make sure that buffer is always null terminated.
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 20+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[20+1+SIMDJSON_PADDING]; // <20 digits> is the longest possible unsigned integer
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     return false; // if there are more than 20 characters, it cannot be represented as an integer.
   }
-  auto answer = numberparsing::is_integer(tmpbuf);
+  auto answer = numberparsing::is_integer(number_start);
   // If the parsing was a success, we must still check that it is
   // a single scalar. Note that we parse first because of cases like '[]' where
   // getting TRAILING_CONTENT is wrong.
@@ -725,11 +725,9 @@ simdjson_inline simdjson_result<SIMDJSON_IMPLEMENTATION::number_type> value_iter
   // Per https://www.exploringbinary.com/maximum-number-of-decimal-digits-in-binary-floating-point-numbers/,
   // 1074 is the maximum number of significant fractional digits. Add 8 more digits for the biggest
   // number: -0.<fraction>e-308.
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING];
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     if(numberparsing::check_if_integer(json, max_len)) {
       if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
       logger::log_error(*_json_iter, start_position(), depth(), "Found big integer");
@@ -738,7 +736,7 @@ simdjson_inline simdjson_result<SIMDJSON_IMPLEMENTATION::number_type> value_iter
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 1082 characters and not a big integer");
     return NUMBER_ERROR;
   }
-  auto answer = numberparsing::get_number_type(tmpbuf);
+  auto answer = numberparsing::get_number_type(number_start);
   if (check_trailing && (answer.error() == SUCCESS)  && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
   return answer;
 }
@@ -749,11 +747,9 @@ simdjson_inline simdjson_result<number> value_iterator::get_root_number(bool che
   // 1074 is the maximum number of significant fractional digits. Add 8 more digits for the biggest
   // number: -0.<fraction>e-308.
   // NOTE: the current approach doesn't work for very big integer numbers containing more than 1074 digits.
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING];
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     if(numberparsing::check_if_integer(json, max_len)) {
       if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
       logger::log_error(*_json_iter, start_position(), depth(), "Found big integer");
@@ -763,7 +759,7 @@ simdjson_inline simdjson_result<number> value_iterator::get_root_number(bool che
     return NUMBER_ERROR;
   }
   number num;
-  error_code error =  numberparsing::parse_number(tmpbuf, num);
+  error_code error =  numberparsing::parse_number(number_start, num);
   if(error) { return error; }
   if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
   advance_root_scalar("number");
@@ -809,13 +805,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<raw_json_string> value_iter
 simdjson_warn_unused simdjson_inline simdjson_result<uint64_t> value_iterator::get_root_uint64(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("uint64");
-  uint8_t tmpbuf[20+1+1]{}; // <20 digits> is the longest possible unsigned integer
-  tmpbuf[20+1] = '\0'; // make sure that buffer is always null terminated.
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 20+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[20+1+SIMDJSON_PADDING]; // <20 digits> is the longest possible unsigned integer
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 20 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_unsigned(tmpbuf);
+  auto result = numberparsing::parse_unsigned(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("uint64");
@@ -825,13 +821,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<uint64_t> value_iterator::g
 simdjson_warn_unused simdjson_inline simdjson_result<uint64_t> value_iterator::get_root_uint64_in_string(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("uint64");
-  uint8_t tmpbuf[20+2+1]{}; // "<20 digits>" is the longest possible unsigned integer
-  tmpbuf[20+2] = '\0'; // make sure that buffer is always null terminated.
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 20+2)) {
+  simdjson_indeterminate uint8_t tmpbuf[20+2+SIMDJSON_PADDING]; // "<20 digits>" is the longest possible unsigned integer
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 22 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_unsigned_in_string(tmpbuf);
+  auto result = numberparsing::parse_unsigned_in_string(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("uint64");
@@ -841,14 +837,14 @@ simdjson_warn_unused simdjson_inline simdjson_result<uint64_t> value_iterator::g
 simdjson_warn_unused simdjson_inline simdjson_result<int64_t> value_iterator::get_root_int64(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("int64");
-  simdjson_indeterminate uint8_t tmpbuf[20+1+1]; // -<19 digits> is the longest possible integer
-  tmpbuf[20+1] = '\0'; // make sure that buffer is always null terminated.
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 20+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[20+1+SIMDJSON_PADDING]; // -<19 digits> is the longest possible integer
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 20 characters");
     return NUMBER_ERROR;
   }
 
-  auto result = numberparsing::parse_integer(tmpbuf);
+  auto result = numberparsing::parse_integer(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("int64");
@@ -858,14 +854,14 @@ simdjson_warn_unused simdjson_inline simdjson_result<int64_t> value_iterator::ge
 simdjson_warn_unused simdjson_inline simdjson_result<int64_t> value_iterator::get_root_int64_in_string(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("int64");
-  simdjson_indeterminate uint8_t tmpbuf[20+2+1]; // "-<19 digits>" is the longest possible integer
-  tmpbuf[20+2] = '\0'; // make sure that buffer is always null terminated.
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 20+2)) {
+  simdjson_indeterminate uint8_t tmpbuf[20+2+SIMDJSON_PADDING]; // "-<19 digits>" is the longest possible integer
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 22 characters");
     return NUMBER_ERROR;
   }
 
-  auto result = numberparsing::parse_integer_in_string(tmpbuf);
+  auto result = numberparsing::parse_integer_in_string(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("int64");
@@ -878,15 +874,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<double> value_iterator::get
   // Per https://www.exploringbinary.com/maximum-number-of-decimal-digits-in-binary-floating-point-numbers/,
   // 1074 is the maximum number of significant fractional digits. Add 8 more digits for the biggest
   // number: -0.<fraction>e-308.
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING]; // +1 for null termination.
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 1082 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_double(tmpbuf);
+  auto result = numberparsing::parse_double(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("double");
@@ -900,15 +894,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<double> value_iterator::get
   // Per https://www.exploringbinary.com/maximum-number-of-decimal-digits-in-binary-floating-point-numbers/,
   // 1074 is the maximum number of significant fractional digits. Add 8 more digits for the biggest
   // number: -0.<fraction>e-308.
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING]; // +1 for null termination.
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 1082 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_double_in_string(tmpbuf);
+  auto result = numberparsing::parse_double_in_string(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("double");
@@ -922,15 +914,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<float> value_iterator::get_
   // We use the same buffer size as get_root_double: the number of significant
   // digits that matter is smaller for binary32, but the JSON document may still
   // spell out a long number that we must parse (and round) faithfully.
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING]; // +1 for null termination.
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 1082 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_float(tmpbuf);
+  auto result = numberparsing::parse_float(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("float");
@@ -941,15 +931,13 @@ simdjson_warn_unused simdjson_inline simdjson_result<float> value_iterator::get_
 simdjson_warn_unused simdjson_inline simdjson_result<float> value_iterator::get_root_float_in_string(bool check_trailing) noexcept {
   auto max_len = peek_root_length();
   auto json = peek_root_scalar("float");
-  // +SIMDJSON_PADDING: the digit scan reads up to 7 bytes past the terminator.
-  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+1+SIMDJSON_PADDING]; // +1 for null termination.
-  // Null terminate, and zero the padding as allocate_padded_buffer does.
-  std::memset(tmpbuf+1074+8+1, 0, 1+SIMDJSON_PADDING);
-  if (!_json_iter->copy_to_buffer(json, max_len, tmpbuf, 1074+8+1)) {
+  simdjson_indeterminate uint8_t tmpbuf[1074+8+1+SIMDJSON_PADDING];
+  const uint8_t *number_start = _json_iter->terminated_root_number(json, max_len, tmpbuf);
+  if (number_start == nullptr) {
     logger::log_error(*_json_iter, start_position(), depth(), "Root number more than 1082 characters");
     return NUMBER_ERROR;
   }
-  auto result = numberparsing::parse_float_in_string(tmpbuf);
+  auto result = numberparsing::parse_float_in_string(number_start);
   if(result.error() == SUCCESS) {
     if (check_trailing && !_json_iter->is_single_token()) { return TRAILING_CONTENT; }
     advance_root_scalar("float");

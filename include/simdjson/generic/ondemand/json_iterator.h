@@ -313,13 +313,18 @@ public:
   simdjson_warn_unused simdjson_inline error_code optional_error(error_code error, const char *message) noexcept;
 
   /**
-   * Take an input in json containing max_len characters and attempt to copy it over to tmpbuf, a buffer with
-   * N bytes of capacity. It will return false if N is too small (smaller than max_len) of if it is zero.
+   * Get a pointer from which a root number of at most max_len characters can be parsed: the
+   * parser must find a character that ends the number, and it reads up to SIMDJSON_PADDING bytes
+   * past it. This is json itself if such a character follows, otherwise tmpbuf with a copy that
+   * is followed by spaces.
+   *
    * Trailing whitespace does not count toward max_len. A comma or record
    * separator (0x1E) is ignored only for a document stream.
-   * The buffer (tmpbuf) is padded with space characters.
+   *
+   * @return a null pointer if the number has more than SIZE - SIMDJSON_PADDING characters.
    */
-  simdjson_warn_unused simdjson_inline bool copy_to_buffer(const uint8_t *json, uint32_t max_len, uint8_t *tmpbuf, size_t N) noexcept;
+  template<size_t SIZE>
+  simdjson_warn_unused simdjson_inline const uint8_t *terminated_root_number(const uint8_t *json, uint32_t max_len, uint8_t (&tmpbuf)[SIZE]) const noexcept;
 
   simdjson_inline token_position position() const noexcept;
   /**
