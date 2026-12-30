@@ -22,7 +22,15 @@ size_t fired = 0;
 size_t missed = 0;
 } // namespace
 
-void *operator new[](size_t n, const std::nothrow_t &) noexcept {
+// If GCC inlines only one of new and delete, it sees malloc without free, or the reverse, and warns. Not
+// simdjson_never_inline, which contains the keyword inline: it is not allowed for these functions.
+#if defined(__GNUC__)
+#define NEVER_INLINE __attribute__((noinline))
+#else
+#define NEVER_INLINE
+#endif
+
+NEVER_INLINE void *operator new[](size_t n, const std::nothrow_t &) noexcept {
   if (fail_size != 0 && n == fail_size) {
     fail_size = 0;
     injected++;
@@ -30,7 +38,7 @@ void *operator new[](size_t n, const std::nothrow_t &) noexcept {
   }
   return std::malloc(n == 0 ? 1 : n);
 }
-void *operator new[](size_t n) {
+NEVER_INLINE void *operator new[](size_t n) {
   void *p = std::malloc(n == 0 ? 1 : n);
   if (p == nullptr) {
 #if __cpp_exceptions
@@ -41,9 +49,9 @@ void *operator new[](size_t n) {
   }
   return p;
 }
-void operator delete[](void *p) noexcept { std::free(p); }
-void operator delete[](void *p, size_t) noexcept { std::free(p); }
-void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p, size_t) noexcept { std::free(p); }
+NEVER_INLINE void operator delete[](void *p, const std::nothrow_t &) noexcept { std::free(p); }
 
 #if __cpp_exceptions
 namespace {
@@ -52,7 +60,7 @@ namespace {
 size_t fail_at_least = 0;
 } // namespace
 
-void *operator new(size_t n) {
+NEVER_INLINE void *operator new(size_t n) {
   if (fail_at_least != 0 && n >= fail_at_least) {
     fail_at_least = 0;
     injected++;
@@ -62,12 +70,12 @@ void *operator new(size_t n) {
   if (p == nullptr) { throw std::bad_alloc(); }
   return p;
 }
-void *operator new(size_t n, const std::nothrow_t &) noexcept {
+NEVER_INLINE void *operator new(size_t n, const std::nothrow_t &) noexcept {
   return std::malloc(n == 0 ? 1 : n);
 }
-void operator delete(void *p) noexcept { std::free(p); }
-void operator delete(void *p, size_t) noexcept { std::free(p); }
-void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p, size_t) noexcept { std::free(p); }
+NEVER_INLINE void operator delete(void *p, const std::nothrow_t &) noexcept { std::free(p); }
 #endif
 
 using namespace simdjson;
@@ -230,6 +238,50 @@ bool dom_depth_failure() {
   TEST_SUCCEED();
 }
 
+// A number that is the whole document, or close to the end of an unpadded one, is parsed from a copy. Only
+// long numbers need an allocation for it.
+bool dom_number_copy_failure() {
+  TEST_START();
+  const std::string number(70, '7');
+  std::string array = "[";
+  array += number;
+  array += "]";
+
+  struct test_case {
+    std::string json;
+    bool unpadded;
+  };
+  const test_case cases[] = {{number, false}, {number, true}, {array, true}};
+
+  for (const test_case &test : cases) {
+    const padded_string json(test.json);
+    dom::parser parser;
+    parser.number_as_string(true);
+    const auto parse = [&]() {
+      return test.unpadded ? parser.parse_unpadded(json.data(), json.size()) : parser.parse(json);
+    };
+    ASSERT_SUCCESS( parse().error() );
+    const size_t before = injected;
+    fail_size = number.size() + SIMDJSON_PADDING;
+    const error_code err = parse().error();
+    fail_size = 0;
+    if (injected == before) {
+      std::cout << "  injection did not fire, skipping" << std::endl;
+      missed++;
+    } else {
+      fired++;
+      ASSERT_ERROR( err, MEMALLOC );
+    }
+    dom::element element;
+    ASSERT_SUCCESS( parse().get(element) );
+    if (element.is_array()) {
+      ASSERT_SUCCESS( element.at(0).get(element) );
+    }
+    ASSERT_RESULT( element.get_bigint(), std::string_view(number) );
+  }
+  TEST_SUCCEED();
+}
+
 bool write_file(const char *path, const std::string &content) {
   std::FILE *fp = std::fopen(path, "wb");
   if (fp == nullptr) { return false; }
@@ -335,6 +387,7 @@ bool run() {
          ondemand_depth_failure() &&
          dom_structural_indexes_failure() &&
          dom_depth_failure() &&
+         dom_number_copy_failure() &&
          dom_load_failure();
 }
 

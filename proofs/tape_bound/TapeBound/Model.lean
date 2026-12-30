@@ -14,7 +14,7 @@ Mapping to the C++ sources:
 * `walk` follows `json_iterator::walk_document` in
   `src/generic/stage2/json_iterator.h`.
 * Tape stores follow `tape_builder` and `tape_writer`.
-* `parse_number` writes two words before rejecting a dirty trailing byte.
+* `parse_number` checks the byte after the number before it writes two words.
 
 The model counts stored tape words. A skip advances the pointer; the start
 word is stored later when the container closes or the document ends.
@@ -74,19 +74,6 @@ def readIndex (xs : List UInt8) (pad : UInt8) (index : Nat) : UInt8 :=
 def skipDigits : List UInt8 → List UInt8
   | c :: cs => if isDigit c then skipDigits cs else c :: cs
   | [] => []
-
-/-- `parse_number` writes once the integer prefix is acceptable. -/
-def numberWrites (raw : List UInt8) : Bool :=
-  let raw := match raw with | 0x2D :: rest => rest | _ => raw
-  match raw with
-  | [] => false
-  | c :: cs =>
-    if !isDigit c then false
-    else if c == 0x30 then
-      match cs with
-      | d :: _ => !isDigit d
-      | [] => true
-    else true
 
 def numberOk (raw : List UInt8) : Bool :=
   let raw := match raw with | 0x2D :: rest => rest | _ => raw
@@ -204,10 +191,8 @@ def parsePrimitive (w : Walker) (b : UInt8) (root : Bool) : Walker × Bool :=
   if b == 0x22 then
     ({ w with tape := w.tape.append }, true)
   else if b == 0x2D || isDigit b then
-    if !numberWrites raw then (w, false)
-    else
-      let w := { w with tape := w.tape.append2 }
-      (w, numberOk raw)
+    if numberOk raw then ({ w with tape := w.tape.append2 }, true)
+    else (w, false)
   else if b == 0x74 then
     if atomOk raw [0x74, 0x72, 0x75, 0x65] root then ({ w with tape := w.tape.append }, true)
     else (w, false)

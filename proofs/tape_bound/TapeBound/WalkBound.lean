@@ -113,10 +113,6 @@ theorem consumed_start_ge_len {w : Walker} (h : Pot w)
         change w.indexes.getD (w.pos - 1) 0 = 0
         simp [List.getD, hout]
 
-theorem numberWrites_false_of_nil {raw : List UInt8} (h : raw = []) :
-    numberWrites raw = false := by
-  simp [h, numberWrites]
-
 theorem parse_ptr_le_one_of_empty {w : Walker} {b : UInt8}
     (hraw : primitiveRaw w false = []) :
     (parsePrimitive w b false).1.tape.ptr ≤ w.tape.ptr + 1 := by
@@ -125,7 +121,7 @@ theorem parse_ptr_le_one_of_empty {w : Walker} {b : UInt8}
   split
   · simp [Tape.append, Tape.store]
   · split
-    · simp [numberWrites]
+    · simp [numberOk]
     · split
       · simp [atomOk]
       · split
