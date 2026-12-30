@@ -165,12 +165,12 @@ validation and exact number parsing. You can reproduce these results with our
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/perf_parsing_twitter_dark.png">
-  <img src="doc/perf_parsing_twitter.png" width="80%" alt="Parsing twitter.json into native structs: simdjson 5.11 GB/s, Serde 1.85 GB/s, Glaze 1.67 GB/s, yyjson 1.18 GB/s, RapidJSON 0.85 GB/s, nlohmann::json 0.15 GB/s">
+  <img src="doc/perf_parsing_twitter.png" width="80%" alt="Parsing twitter.json into native structs: simdjson 5.52 GB/s, Serde 1.90 GB/s, Glaze 1.71 GB/s, yyjson 1.22 GB/s, RapidJSON 0.83 GB/s, nlohmann::json 0.15 GB/s">
 </picture>
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="doc/perf_serialization_twitter_dark.png">
-  <img src="doc/perf_serialization_twitter.png" width="80%" alt="Serializing native structs to twitter.json: simdjson 11.2 GB/s, Glaze 6.72 GB/s, Serde 1.85 GB/s, yyjson 1.55 GB/s, reflect-cpp 1.20 GB/s, nlohmann::json 0.19 GB/s">
+  <img src="doc/perf_serialization_twitter.png" width="80%" alt="Serializing native structs to twitter.json: simdjson 12.8 GB/s, Glaze 6.56 GB/s, yyjson 1.57 GB/s, Serde 1.35 GB/s, reflect-cpp 1.23 GB/s, nlohmann::json 0.19 GB/s">
 </picture>
 
 The simdjson library offers high speed whether it processes tiny files (e.g., 300 bytes)
