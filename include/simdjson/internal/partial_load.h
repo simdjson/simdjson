@@ -9,12 +9,16 @@
 namespace simdjson {
 namespace internal {
 
-// shift_tail_mask + 16 - n holds the byte indexes that move the last n bytes
-// of a 16-byte vector to its front, followed by indexes with the high bit set.
-alignas(16) static const uint8_t shift_tail_mask[32] = {
-  0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
-  0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
-};
+// The 16 bytes at the returned address are the byte indexes that move the last
+// n <= 16 bytes of a 16-byte vector to its front, followed by indexes with the
+// high bit set.
+simdjson_inline const uint8_t *shift_tail_mask(size_t n) {
+  alignas(16) static constexpr uint8_t table[32] = {
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+    0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80
+  };
+  return table + 16 - n;
+}
 
 // Loads the n < 16 bytes at ptr, and only those, into two little-endian
 // words. The other bytes are set to fill.
