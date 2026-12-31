@@ -34,7 +34,6 @@ inline __m512i _mm512_set_epi8(uint8_t a0, uint8_t a1, uint8_t a2, uint8_t a3, u
 
 namespace simdjson {
 namespace icelake {
-namespace {
 namespace simd {
 
   // Forward-declared so they can be used by splat and friends.
@@ -375,7 +374,6 @@ namespace simd {
 
 } // namespace simd
 
-} // unnamed namespace
 } // namespace icelake
 } // namespace simdjson
 

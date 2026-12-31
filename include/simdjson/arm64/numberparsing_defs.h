@@ -21,7 +21,7 @@ namespace numberparsing {
 
 // we don't have SSE, so let us use a scalar function
 /** @private */
-static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
+simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
   uint64_t val;
   std::memcpy(&val, chars, sizeof(uint64_t));
   return internal::parse_eight_digits_swar(val);

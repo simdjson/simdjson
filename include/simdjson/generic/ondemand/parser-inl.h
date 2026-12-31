@@ -242,7 +242,6 @@ simdjson_warn_unused simdjson_inline simdjson_result<json_iterator> parser::iter
   return json_iterator(reinterpret_cast<const uint8_t *>(json.data()), this);
 }
 
-namespace {
 struct ignoring_visitor {
   simdjson_inline error_code on_object_start() { return SUCCESS; }
   simdjson_inline error_code on_object_end(uint32_t) { return SUCCESS; }
@@ -256,7 +255,6 @@ struct ignoring_visitor {
   simdjson_inline error_code on_bool(bool) { return SUCCESS; }
   simdjson_inline error_code on_null() { return SUCCESS; }
 };
-} // unnamed namespace
 
 template <typename V>
 simdjson_warn_unused simdjson_inline error_code parser::visit(padded_string_view json, V &visitor) & {

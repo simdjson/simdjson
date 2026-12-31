@@ -10,7 +10,6 @@
 
 namespace simdjson {
 namespace westmere {
-namespace {
 namespace simd {
 
   template<typename Child>
@@ -351,7 +350,6 @@ namespace simd {
   }; // struct simd8x64<T>
 
 } // namespace simd
-} // unnamed namespace
 } // namespace westmere
 } // namespace simdjson
 

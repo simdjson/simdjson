@@ -9,7 +9,6 @@
 
 namespace simdjson {
 namespace arm64 {
-namespace {
 
 using namespace simd;
 
@@ -47,7 +46,6 @@ simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uin
 }
 
 
-} // unnamed namespace
 } // namespace arm64
 } // namespace simdjson
 

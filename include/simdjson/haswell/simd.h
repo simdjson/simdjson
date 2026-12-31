@@ -11,7 +11,6 @@
 
 namespace simdjson {
 namespace haswell {
-namespace {
 namespace simd {
 
   // Forward-declared so they can be used by splat and friends.
@@ -387,7 +386,6 @@ namespace simd {
 
 } // namespace simd
 
-} // unnamed namespace
 } // namespace haswell
 } // namespace simdjson
 

@@ -7,7 +7,6 @@
 
 namespace simdjson {
 namespace ppc64 {
-namespace {
 
 // We sometimes call trailing_zero on inputs that are zero,
 // but the algorithms do not end up using the returned value.
@@ -61,7 +60,6 @@ simdjson_inline int count_ones(uint64_t input_num) {
 #endif
 
 
-} // unnamed namespace
 } // namespace ppc64
 } // namespace simdjson
 

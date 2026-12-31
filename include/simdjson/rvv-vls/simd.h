@@ -9,7 +9,6 @@
 
 namespace simdjson {
 namespace rvv_vls {
-namespace {
 namespace simd {
 
 #if __riscv_v_fixed_vlen >= 512
@@ -382,7 +381,6 @@ namespace simd {
   }; // struct simd8x64<uint8_t>
 
 } // namespace simd
-} // unnamed namespace
 } // namespace rvv_vls
 } // namespace simdjson
 

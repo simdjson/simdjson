@@ -9,7 +9,6 @@
 
 namespace simdjson {
 namespace SIMDJSON_IMPLEMENTATION {
-namespace {
 namespace jsoncharutils {
 
 // return non-zero if not a structural or whitespace char
@@ -28,7 +27,7 @@ simdjson_inline uint32_t is_structural_or_whitespace(uint8_t c) {
 //
 // see
 // https://lemire.me/blog/2019/04/17/parsing-short-hexadecimal-strings-efficiently/
-static inline uint32_t hex_to_u32_nocheck(
+inline uint32_t hex_to_u32_nocheck(
     const uint8_t *src) { // strictly speaking, static inline is a C-ism
   uint32_t v1 = internal::digit_to_val32[630 + src[0]];
   uint32_t v2 = internal::digit_to_val32[420 + src[1]];
@@ -81,10 +80,10 @@ simdjson_inline size_t codepoint_to_utf8(uint32_t cp, uint8_t *c) {
 #if SIMDJSON_IS_32BITS // _umul128 for x86, arm
 // this is a slow emulation routine for 32-bit
 //
-static simdjson_inline uint64_t __emulu(uint32_t x, uint32_t y) {
+simdjson_inline uint64_t __emulu(uint32_t x, uint32_t y) {
   return x * (uint64_t)y;
 }
-static simdjson_inline uint64_t _umul128(uint64_t ab, uint64_t cd, uint64_t *hi) {
+simdjson_inline uint64_t _umul128(uint64_t ab, uint64_t cd, uint64_t *hi) {
   uint64_t ad = __emulu((uint32_t)(ab >> 32), (uint32_t)cd);
   uint64_t bd = __emulu((uint32_t)ab, (uint32_t)cd);
   uint64_t adbc = ad + __emulu((uint32_t)ab, (uint32_t)(cd >> 32));
@@ -97,7 +96,6 @@ static simdjson_inline uint64_t _umul128(uint64_t ab, uint64_t cd, uint64_t *hi)
 #endif
 
 } // namespace jsoncharutils
-} // unnamed namespace
 } // namespace SIMDJSON_IMPLEMENTATION
 } // namespace simdjson
 

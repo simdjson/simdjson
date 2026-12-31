@@ -11,7 +11,6 @@
 
 namespace simdjson {
 namespace ppc64 {
-namespace {
 namespace simd {
 
 using __m128i = __vector unsigned char;
@@ -477,7 +476,6 @@ template <typename T> struct simd8x64 {
 }; // struct simd8x64<T>
 
 } // namespace simd
-} // unnamed namespace
 } // namespace ppc64
 } // namespace simdjson
 

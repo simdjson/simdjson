@@ -7,7 +7,6 @@
 
 namespace simdjson {
 namespace lasx {
-namespace {
 
 //
 // Perform a "cumulative bitwise xor," flipping bits each time a 1 is encountered.
@@ -24,7 +23,6 @@ simdjson_inline uint64_t prefix_xor(uint64_t bitmask) {
   return bitmask;
 }
 
-} // unnamed namespace
 } // namespace lasx
 } // namespace simdjson
 

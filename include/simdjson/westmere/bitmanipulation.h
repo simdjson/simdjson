@@ -8,7 +8,6 @@
 
 namespace simdjson {
 namespace westmere {
-namespace {
 
 // We sometimes call trailing_zero on inputs that are zero,
 // but the algorithms do not end up using the returned value.
@@ -62,7 +61,6 @@ simdjson_inline long long int count_ones(uint64_t input_num) {
 #endif
 
 
-} // unnamed namespace
 } // namespace westmere
 } // namespace simdjson
 

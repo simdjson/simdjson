@@ -21,24 +21,24 @@ namespace fallback {
 namespace numberparsing {
 
 /** @private */
-static simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
+simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
   uint64_t val;
   std::memcpy(&val, chars, sizeof(uint64_t));
   return internal::parse_eight_digits_swar(val);
 }
 
 /** @private */
-static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
+simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
   return parse_eight_digits_unrolled(reinterpret_cast<const char *>(chars));
 }
 
 #if SIMDJSON_IS_32BITS // _umul128 for x86, arm
 // this is a slow emulation routine for 32-bit
 //
-static simdjson_inline uint64_t __emulu(uint32_t x, uint32_t y) {
+simdjson_inline uint64_t __emulu(uint32_t x, uint32_t y) {
   return x * (uint64_t)y;
 }
-static simdjson_inline uint64_t _umul128(uint64_t ab, uint64_t cd, uint64_t *hi) {
+simdjson_inline uint64_t _umul128(uint64_t ab, uint64_t cd, uint64_t *hi) {
   uint64_t ad = __emulu((uint32_t)(ab >> 32), (uint32_t)cd);
   uint64_t bd = __emulu((uint32_t)ab, (uint32_t)cd);
   uint64_t adbc = ad + __emulu((uint32_t)ab, (uint32_t)(cd >> 32));
