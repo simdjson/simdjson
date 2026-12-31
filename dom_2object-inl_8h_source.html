@@ -30,7 +30,7 @@
  <tr id="projectrow">
   <td id="projectlogo"><img alt="Logo" src="logotiny.png"/></td>
   <td id="projectalign">
-   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.0</span>
+   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.1</span>
    </div>
    <div id="projectbrief">Ridiculously Fast JSON</div>
   </td>
@@ -311,7 +311,7 @@ $(function(){initNavTree('dom_2object-inl_8h_source.html','',''); });
 <div class="line"><a id="l00192" name="l00192"></a><span class="lineno">  192</span>  <a class="code hl_class" href="classsimdjson_1_1dom_1_1object_1_1iterator.html">iterator</a> end_field = <a class="code hl_function" href="classsimdjson_1_1dom_1_1object.html#a79cf291477bcaa1bf2328411b411587d">end</a>();</div>
 <div class="line"><a id="l00193" name="l00193"></a><span class="lineno">  193</span>  <a class="code hl_class" href="classsimdjson_1_1dom_1_1object_1_1iterator.html">iterator</a> begin_field = <a class="code hl_function" href="classsimdjson_1_1dom_1_1object.html#afe127a7e9ec8dab9ec76160525a68a83">begin</a>();</div>
 <div class="line"><a id="l00194" name="l00194"></a><span class="lineno">  194</span> </div>
-<div class="line"><a id="l00195" name="l00195"></a><span class="lineno">  195</span>  out.reserve(std::distance(begin_field, end_field));</div>
+<div class="line"><a id="l00195" name="l00195"></a><span class="lineno">  195</span>  out.reserve(this-&gt;<a class="code hl_function" href="classsimdjson_1_1dom_1_1object.html#a93ec5c36aae913f266f533b2e02bc873">size</a>());</div>
 <div class="line"><a id="l00196" name="l00196"></a><span class="lineno">  196</span>  <span class="keywordflow">for</span> (<a class="code hl_class" href="classsimdjson_1_1dom_1_1object_1_1iterator.html">iterator</a> field = begin_field; field != end_field; ++field) {</div>
 <div class="line"><a id="l00197" name="l00197"></a><span class="lineno">  197</span>    out.emplace_back(field.value());</div>
 <div class="line"><a id="l00198" name="l00198"></a><span class="lineno">  198</span>  }</div>

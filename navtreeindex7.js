@@ -1,5 +1,7 @@
 var NAVTREEINDEX7 =
 {
+"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,13,0],
+"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,14,0],
 "structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,16,0],
 "structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,18,0],
 "structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,20,0],
@@ -247,7 +249,5 @@ var NAVTREEINDEX7 =
 "structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,30,4],
 "structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,31,4],
 "structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,32,4],
-"structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,33,7],
-"structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,34,4],
-"structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[15,0,0,3,4]
+"structsimdjson_1_1simdjson__result.html#ac2d0fc382951d414223b34fc4596adf9":[14,0,0,33,7]
 };

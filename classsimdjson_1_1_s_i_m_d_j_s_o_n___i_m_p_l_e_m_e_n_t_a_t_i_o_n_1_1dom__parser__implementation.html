@@ -30,7 +30,7 @@
  <tr id="projectrow">
   <td id="projectlogo"><img alt="Logo" src="logotiny.png"/></td>
   <td id="projectalign">
-   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.0</span>
+   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.1</span>
    </div>
    <div id="projectbrief">Ridiculously Fast JSON</div>
   </td>
@@ -138,6 +138,9 @@ Public Attributes</h2></td></tr>
 <tr class="memdesc:a9b82f3273bb2f2f83b8e085b7d9c6613"><td class="mdescLeft">&#160;</td><td class="mdescRight">Whether each open container is a [ or {.  <br /></td></tr>
 <tr class="memitem:a4089d6265ec845fd85acd2db0973b858" id="r_a4089d6265ec845fd85acd2db0973b858"><td class="memItemLeft" align="right" valign="top"><a class="el" href="classsimdjson_1_1dom_1_1document.html">dom::document</a> *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a4089d6265ec845fd85acd2db0973b858">doc</a> {}</td></tr>
 <tr class="memdesc:a4089d6265ec845fd85acd2db0973b858"><td class="mdescLeft">&#160;</td><td class="mdescRight">Document passed to stage 2.  <br /></td></tr>
+<tr class="memitem:a1d9abe08eb8f1e8416e0a03651f2a981" id="r_a1d9abe08eb8f1e8416e0a03651f2a981"><td class="memItemLeft" align="right" valign="top">const uint8_t *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a1d9abe08eb8f1e8416e0a03651f2a981">string_buf</a> {}</td></tr>
+<tr class="memdesc:a1d9abe08eb8f1e8416e0a03651f2a981"><td class="mdescLeft">&#160;</td><td class="mdescRight">The string buffer and the tape of doc, so that stage 2 needs one load instead of two for every string, array and object.  <br /></td></tr>
+<tr class="memitem:a70627adc153dc33d9f63d7b34dce476d" id="r_a70627adc153dc33d9f63d7b34dce476d"><td class="memItemLeft" align="right" valign="top">uint64_t *&#160;</td><td class="memItemRight" valign="bottom"><a class="el" href="#a70627adc153dc33d9f63d7b34dce476d">tape</a> {}</td></tr>
 </table>
 <a name="details" id="details"></a><h2 id="header-details" class="groupheader">Detailed Description</h2>
 <div class="textblock">
@@ -166,7 +169,7 @@ Public Attributes</h2></td></tr>
 </table>
 </div><div class="memdoc">
 
-<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00060">60</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00067">67</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
 
 </div>
 </div>
@@ -193,7 +196,7 @@ Public Attributes</h2></td></tr>
 </table>
 </div><div class="memdoc">
 
-<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00083">83</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
+<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00090">90</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
 
 </div>
 </div>
@@ -249,6 +252,41 @@ Public Attributes</h2></td></tr>
 <p>Tape location of each open { or [. </p>
 
 <p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00023">23</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
+
+</div>
+</div>
+<a id="a1d9abe08eb8f1e8416e0a03651f2a981" name="a1d9abe08eb8f1e8416e0a03651f2a981"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a1d9abe08eb8f1e8416e0a03651f2a981">&#9670;&#160;</a></span>string_buf</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">const uint8_t* simdjson::SIMDJSON_IMPLEMENTATION::dom_parser_implementation::string_buf {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p>The string buffer and the tape of doc, so that stage 2 needs one load instead of two for every string, array and object. </p>
+<p>Stage 2 sets them for each document. They are not valid afterwards, because the document can be moved, enlarged by another parser, or destroyed. </p>
+
+<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00033">33</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
+
+</div>
+</div>
+<a id="a70627adc153dc33d9f63d7b34dce476d" name="a70627adc153dc33d9f63d7b34dce476d"></a>
+<h2 class="memtitle"><span class="permalink"><a href="#a70627adc153dc33d9f63d7b34dce476d">&#9670;&#160;</a></span>tape</h2>
+
+<div class="memitem">
+<div class="memproto">
+      <table class="memname">
+        <tr>
+          <td class="memname">uint64_t* simdjson::SIMDJSON_IMPLEMENTATION::dom_parser_implementation::tape {}</td>
+        </tr>
+      </table>
+</div><div class="memdoc">
+
+<p class="definition">Definition at line <a class="el" href="generic_2dom__parser__implementation_8h_source.html#l00034">34</a> of file <a class="el" href="generic_2dom__parser__implementation_8h_source.html">dom_parser_implementation.h</a>.</p>
 
 </div>
 </div>

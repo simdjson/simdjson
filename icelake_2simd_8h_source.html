@@ -30,7 +30,7 @@
  <tr id="projectrow">
   <td id="projectlogo"><img alt="Logo" src="logotiny.png"/></td>
   <td id="projectalign">
-   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.0</span>
+   <div id="projectname">simdjson<span id="projectnumber">&#160;5.6.1</span>
    </div>
    <div id="projectbrief">Ridiculously Fast JSON</div>
   </td>
@@ -390,8 +390,8 @@ $(function(){initNavTree('icelake_2simd_8h_source.html','',''); });
 <div class="line"><a id="l00295" name="l00295"></a><span class="lineno">  295</span>    simdjson_inline simd8&lt;uint8_t&gt; gt_bits(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> this-&gt;saturating_sub(other); }</div>
 <div class="line"><a id="l00296" name="l00296"></a><span class="lineno">  296</span>    <span class="comment">// Same as &lt;, but only guarantees true is nonzero (&lt; guarantees true = -1)</span></div>
 <div class="line"><a id="l00297" name="l00297"></a><span class="lineno">  297</span>    simdjson_inline simd8&lt;uint8_t&gt; lt_bits(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> other.saturating_sub(*<span class="keyword">this</span>); }</div>
-<div class="line"><a id="l00298" name="l00298"></a><span class="lineno">  298</span>    simdjson_inline uint64_t operator&lt;=(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> other.max_val(*<span class="keyword">this</span>) == other; }</div>
-<div class="line"><a id="l00299" name="l00299"></a><span class="lineno">  299</span>    simdjson_inline uint64_t operator&gt;=(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> other.min_val(*<span class="keyword">this</span>) == other; }</div>
+<div class="line"><a id="l00298" name="l00298"></a><span class="lineno">  298</span>    simdjson_inline uint64_t operator&lt;=(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> _mm512_cmple_epu8_mask(*<span class="keyword">this</span>, other); }</div>
+<div class="line"><a id="l00299" name="l00299"></a><span class="lineno">  299</span>    simdjson_inline uint64_t operator&gt;=(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> _mm512_cmpge_epu8_mask(*<span class="keyword">this</span>, other); }</div>
 <div class="line"><a id="l00300" name="l00300"></a><span class="lineno">  300</span>    simdjson_inline simd8&lt;bool&gt; operator&gt;(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> this-&gt;gt_bits(other).any_bits_set(); }</div>
 <div class="line"><a id="l00301" name="l00301"></a><span class="lineno">  301</span>    simdjson_inline simd8&lt;bool&gt; operator&lt;(<span class="keyword">const</span> simd8&lt;uint8_t&gt; other)<span class="keyword"> const </span>{ <span class="keywordflow">return</span> this-&gt;lt_bits(other).any_bits_set(); }</div>
 <div class="line"><a id="l00302" name="l00302"></a><span class="lineno">  302</span> </div>

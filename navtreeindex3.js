@@ -1,5 +1,7 @@
 var NAVTREEINDEX3 =
 {
+"classsimdjson_1_1dom_1_1object_1_1iterator.html#a951609ca7a164b499ff19adbe2de7983":[15,0,0,0,4,0,0],
+"classsimdjson_1_1dom_1_1object_1_1iterator.html#aa26738ad08b7de3be4621a75863118ab":[14,0,0,1,4,0,7],
 "classsimdjson_1_1dom_1_1object_1_1iterator.html#aa26738ad08b7de3be4621a75863118ab":[15,0,0,0,4,0,7],
 "classsimdjson_1_1dom_1_1object_1_1iterator.html#ade730a00970ae03ce48bddfd4d9312bd":[14,0,0,1,4,0,2],
 "classsimdjson_1_1dom_1_1object_1_1iterator.html#ade730a00970ae03ce48bddfd4d9312bd":[15,0,0,0,4,0,2],
@@ -247,7 +249,5 @@ var NAVTREEINDEX3 =
 "group__array.html#ga31b0a8ce8734db9413cce31c4d9c8c8d":[13,1,2],
 "group__array.html#ga334481c295286d926bb3bb912232e225":[13,1,4],
 "group__array.html#gaa3428f6c87e63d8a2ba93a3816721066":[13,1,6],
-"group__array.html#gaba7c4e5787c7295da3a0d73b0db1c890":[13,1,1],
-"group__object.html":[13,0],
-"group__object.html#ga18b188759171409247faa38bde86f90f":[13,0,3]
+"group__array.html#gaba7c4e5787c7295da3a0d73b0db1c890":[13,1,1]
 };

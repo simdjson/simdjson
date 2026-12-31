@@ -1,5 +1,7 @@
 var NAVTREEINDEX6 =
 {
+"rvv-vls_2builder_8h_source.html":[16,0,0,0,12,4],
+"rvv-vls_2end_8h_source.html":[16,0,0,0,12,5],
 "rvv-vls_2implementation_8h_source.html":[16,0,0,0,12,6],
 "rvv-vls_2intrinsics_8h_source.html":[16,0,0,0,12,7],
 "rvv-vls_2numberparsing__defs_8h_source.html":[16,0,0,0,12,8],
@@ -247,7 +249,5 @@ var NAVTREEINDEX6 =
 "structsimdjson_1_1simdjson__result.html#a58753296caf9ec6e03116161519aaed7":[15,0,0,25,7],
 "structsimdjson_1_1simdjson__result.html#a67ba566f7561173cdcfe8ceb99ee1126":[14,0,0,18,8],
 "structsimdjson_1_1simdjson__result.html#a67ba566f7561173cdcfe8ceb99ee1126":[15,0,0,9,8],
-"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,12,0],
-"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,13,0],
-"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,14,0]
+"structsimdjson_1_1simdjson__result.html#a7fb0d46955b945c7c69896ee6b53216d":[14,0,0,12,0]
 };
