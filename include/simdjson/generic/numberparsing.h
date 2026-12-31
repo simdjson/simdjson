@@ -31,8 +31,6 @@ namespace numberparsing {
 #define BIGINT_NUMBER(SRC) (BIGINT_ERROR)
 #endif
 
-namespace {
-
 // Convert a mantissa, an exponent and a sign bit into an ieee64 double.
 // The real_exponent needs to be in [0, 2046] (technically real_exponent = 2047 would be acceptable).
 // The mantissa should be in [0,1<<53). The bit at index (1ULL << 52) while be zeroed.
@@ -815,8 +813,6 @@ simdjson_never_inline size_t significant_digits(const uint8_t * start_digits, si
   return digit_count - size_t(start - start_digits);
 }
 
-} // unnamed namespace
-
 /** @private */
 inline error_code slow_float_parsing(simdjson_unused const uint8_t * src, double* answer) {
   if (parse_float_fallback(src, answer)) {
@@ -1033,7 +1029,6 @@ simdjson_warn_unused simdjson_inline error_code parse_number(const uint8_t *cons
 }
 
 // Inlineable functions
-namespace {
 
 // This table can be used to characterize the final character of an integer
 // string. For JSON structural character and allowable white space characters,
@@ -1046,7 +1041,8 @@ static_assert(error_code(uint8_t(NUMBER_ERROR))== NUMBER_ERROR, "bad NUMBER_ERRO
 static_assert(error_code(uint8_t(SUCCESS))== SUCCESS, "bad NUMBER_ERROR cast");
 static_assert(error_code(uint8_t(INCORRECT_TYPE))== INCORRECT_TYPE, "bad NUMBER_ERROR cast");
 
-const uint8_t integer_string_finisher[256] = {
+simdjson_inline uint8_t integer_string_finisher(uint8_t c) {
+  static const uint8_t table[256] = {
     NUMBER_ERROR, NUMBER_ERROR,   NUMBER_ERROR, NUMBER_ERROR, NUMBER_ERROR,
     NUMBER_ERROR, NUMBER_ERROR,   NUMBER_ERROR, NUMBER_ERROR, SUCCESS,
     SUCCESS,      NUMBER_ERROR,   NUMBER_ERROR, SUCCESS,      NUMBER_ERROR,
@@ -1099,6 +1095,8 @@ const uint8_t integer_string_finisher[256] = {
     NUMBER_ERROR, NUMBER_ERROR,   NUMBER_ERROR, NUMBER_ERROR, NUMBER_ERROR,
     NUMBER_ERROR, NUMBER_ERROR,   NUMBER_ERROR, NUMBER_ERROR, NUMBER_ERROR,
     NUMBER_ERROR};
+  return table[c];
+}
 
 // Parse any number from 0 to 18,446,744,073,709,551,615
 simdjson_unused simdjson_inline simdjson_result<uint64_t> parse_unsigned(const uint8_t * const src) noexcept {
@@ -1125,7 +1123,7 @@ simdjson_unused simdjson_inline simdjson_result<uint64_t> parse_unsigned(const u
   //  return (*p == '.' || *p == 'e' || *p == 'E') ? INCORRECT_TYPE : NUMBER_ERROR;
   // }
   // as a single table lookup:
-  if (integer_string_finisher[*p] != SUCCESS) { return error_code(integer_string_finisher[*p]); }
+  if (integer_string_finisher(*p) != SUCCESS) { return error_code(integer_string_finisher(*p)); }
 
   if (digit_count == 20) {
     // Positive overflow check:
@@ -1228,7 +1226,7 @@ simdjson_unused simdjson_inline simdjson_result<int64_t> parse_integer(const uin
   //  return (*p == '.' || *p == 'e' || *p == 'E') ? INCORRECT_TYPE : NUMBER_ERROR;
   // }
   // as a single table lookup:
-  if(integer_string_finisher[*p] != SUCCESS) { return error_code(integer_string_finisher[*p]); }
+  if(integer_string_finisher(*p) != SUCCESS) { return error_code(integer_string_finisher(*p)); }
   // Negative numbers have can go down to - INT64_MAX - 1 whereas positive numbers are limited to INT64_MAX.
   // Performance note: This check is only needed when digit_count == longest_digit_count but it is
   // so cheap that we might as well always make it.
@@ -1716,7 +1714,6 @@ simdjson_unused simdjson_inline simdjson_result<float> parse_float_in_string(con
   return d;
 }
 
-} // unnamed namespace
 #endif // SIMDJSON_SKIPNUMBERPARSING
 
 } // namespace numberparsing

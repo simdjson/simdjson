@@ -9,7 +9,6 @@
 
 namespace simdjson {
 namespace ppc64 {
-namespace {
 
 using namespace simd;
 
@@ -59,7 +58,6 @@ backslash_and_quote::copy_and_find(const uint8_t *src, uint8_t *dst) {
 }
 
 
-} // unnamed namespace
 } // namespace ppc64
 } // namespace simdjson
 

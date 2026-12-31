@@ -9,7 +9,6 @@
 
 namespace simdjson {
 namespace lsx {
-namespace {
 namespace simd {
 
   // Forward-declared so they can be used by splat and friends.
@@ -356,7 +355,6 @@ namespace simd {
   }; // struct simd8x64<T>
 
 } // namespace simd
-} // unnamed namespace
 } // namespace lsx
 } // namespace simdjson
 

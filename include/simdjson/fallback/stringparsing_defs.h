@@ -13,7 +13,6 @@
 
 namespace simdjson {
 namespace fallback {
-namespace {
 
 #ifndef SIMDJSON_IS_X86_64
 // Return the value of the eight bytes at src with the first byte least significant.
@@ -83,7 +82,6 @@ simdjson_inline backslash_and_quote backslash_and_quote::copy_and_find(const uin
 }
 
 
-} // unnamed namespace
 } // namespace fallback
 } // namespace simdjson
 

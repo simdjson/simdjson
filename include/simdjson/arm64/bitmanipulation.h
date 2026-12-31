@@ -8,7 +8,6 @@
 
 namespace simdjson {
 namespace arm64 {
-namespace {
 
 // We sometimes call trailing_zero on inputs that are zero,
 // but the algorithms do not end up using the returned value.
@@ -103,7 +102,6 @@ simdjson_inline uint64_t zero_leading_bit(uint64_t rev_bits, int leading_zeroes)
 #endif
 
 
-} // unnamed namespace
 } // namespace arm64
 } // namespace simdjson
 

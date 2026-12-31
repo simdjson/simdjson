@@ -10,11 +10,9 @@
 
 namespace simdjson {
 namespace arm64 {
-namespace {
 namespace simd {
 
 #if SIMDJSON_REGULAR_VISUAL_STUDIO
-namespace {
 // Start of private section with Visual Studio workaround
 
 
@@ -67,7 +65,6 @@ namespace {
 #endif
 
 // End of private section with Visual Studio workaround
-} // namespace
 #endif // SIMDJSON_REGULAR_VISUAL_STUDIO
 
 
@@ -533,7 +530,6 @@ namespace {
   }; // struct simd8x64<T>
 
 } // namespace simd
-} // unnamed namespace
 } // namespace arm64
 } // namespace simdjson
 

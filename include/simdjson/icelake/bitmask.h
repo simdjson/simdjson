@@ -8,7 +8,6 @@
 
 namespace simdjson {
 namespace icelake {
-namespace {
 
 //
 // Perform a "cumulative bitwise xor," flipping bits each time a 1 is encountered.
@@ -23,7 +22,6 @@ simdjson_inline uint64_t prefix_xor(const uint64_t bitmask) {
   return _mm_cvtsi128_si64(result);
 }
 
-} // unnamed namespace
 } // namespace icelake
 } // namespace simdjson
 

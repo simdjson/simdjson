@@ -21,7 +21,7 @@ namespace rvv_vls {
 namespace numberparsing {
 
 /** @private */
-static simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
+simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
   uint64_t val;
 #if __riscv_misaligned_fast
   memcpy(&val, chars, sizeof(uint64_t));
@@ -32,7 +32,7 @@ static simdjson_inline uint32_t parse_eight_digits_unrolled(const char *chars) {
 }
 
 /** @private */
-static simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
+simdjson_inline uint32_t parse_eight_digits_unrolled(const uint8_t *chars) {
   return parse_eight_digits_unrolled(reinterpret_cast<const char *>(chars));
 }
 
