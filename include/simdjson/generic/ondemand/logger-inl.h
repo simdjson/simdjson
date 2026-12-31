@@ -16,14 +16,12 @@ namespace SIMDJSON_IMPLEMENTATION {
 namespace ondemand {
 namespace logger {
 
-static constexpr const char * DASHES = "----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------";
 static constexpr const int LOG_EVENT_LEN = 20;
 static constexpr const int LOG_BUFFER_LEN = 30;
 static constexpr const int LOG_SMALL_BUFFER_LEN = 10;
-static int log_depth = 0; // Not threadsafe. Log only.
 
 // Helper to turn unprintable or newline characters into spaces
-static inline char printable_char(char c) {
+inline char printable_char(char c) {
   if (c >= 0x20) {
     return c;
   } else {
@@ -32,7 +30,7 @@ static inline char printable_char(char c) {
 }
 
 template<typename... Args>
-static inline std::string string_format(const std::string& format, const Args&... args)
+inline std::string string_format(const std::string& format, const Args&... args)
 {
   SIMDJSON_PUSH_DISABLE_ALL_WARNINGS
   int size_s = std::snprintf(nullptr, 0, format.c_str(), args...) + 1;
@@ -44,7 +42,7 @@ static inline std::string string_format(const std::string& format, const Args&..
   return std::string(buf.get(), buf.get() + size - 1);
 }
 
-static inline log_level get_log_level_from_env()
+inline log_level get_log_level_from_env()
 {
   SIMDJSON_PUSH_DISABLE_WARNINGS
   SIMDJSON_DISABLE_DEPRECATED_WARNING // Disable CRT_SECURE warning on MSVC: manually verified this is safe
@@ -54,13 +52,13 @@ static inline log_level get_log_level_from_env()
   return log_level::info;
 }
 
-static inline log_level log_threshold()
+inline log_level log_threshold()
 {
   static log_level threshold = get_log_level_from_env();
   return threshold;
 }
 
-static inline bool should_log(log_level level)
+inline bool should_log(log_level level)
 {
   return level >= log_threshold();
 }
@@ -78,15 +76,12 @@ inline void log_value(const json_iterator &iter, const char *type, std::string_v
 
 inline void log_start_value(const json_iterator &iter, token_position index, depth_t depth, const char *type, std::string_view detail) noexcept {
   log_line(iter, index, depth, "+", type, detail, log_level::info);
-  if (LOG_ENABLED) { log_depth++; }
 }
 inline void log_start_value(const json_iterator &iter, const char *type, int delta, int depth_delta) noexcept {
   log_line(iter, "+", type, "", delta, depth_delta, log_level::info);
-  if (LOG_ENABLED) { log_depth++; }
 }
 
 inline void log_end_value(const json_iterator &iter, const char *type, int delta, int depth_delta) noexcept {
-  if (LOG_ENABLED) { log_depth--; }
   log_line(iter, "-", type, "", delta, depth_delta, log_level::info);
 }
 
@@ -122,7 +117,7 @@ inline void log_headers() noexcept {
     if (simdjson_unlikely(should_log(log_level::info))) {
       // Technically a static variable is not thread-safe, but if you are using threads and logging... well...
       static bool displayed_hint{false};
-      log_depth = 0;
+      static constexpr const char * DASHES = "----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------";
       printf("\n");
       if (!displayed_hint) {
         // We only print this helpful header once.
