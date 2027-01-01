@@ -373,11 +373,34 @@ bool ondemand_iterate_many_std_string_failure() {
   ASSERT_EQUAL( docs, 1 );
   TEST_SUCCEED();
 }
+
+// Moving a successful result into a std::string must report MEMALLOC instead of
+// terminating when the string cannot allocate.
+bool string_result_get_string_failure() {
+  TEST_START();
+  std::string out;
+  const std::string payload(100, 'a');
+  simdjson::simdjson_result<std::string_view> result{std::string_view(payload)};
+  const size_t before = injected;
+  fail_at_least = 1;
+  const error_code err = std::move(result).get(out);
+  fail_at_least = 0;
+  if (injected == before) {
+    std::cout << "  injection did not fire, skipping" << std::endl;
+    TEST_SUCCEED();
+  }
+  ASSERT_ERROR( err, MEMALLOC );
+  simdjson::simdjson_result<std::string_view> retry{std::string_view(payload)};
+  ASSERT_SUCCESS( std::move(retry).get(out) );
+  ASSERT_EQUAL( out, payload );
+  TEST_SUCCEED();
+}
 #endif
 
 bool run() {
   return
 #if __cpp_exceptions
+         string_result_get_string_failure() &&
          ondemand_iterate_std_string_failure() &&
          ondemand_iterate_many_std_string_failure() &&
 #endif

@@ -376,7 +376,15 @@ struct simdjson_result : public internal::simdjson_result_base<T> {
     std::string_view v;
     error_code error = std::forward<simdjson_result<T>>(*this).get(v);
     if (!error) {
+#if SIMDJSON_EXCEPTIONS
+      try {
+        value.assign(v.data(), v.size());
+      } catch (...) { // std::bad_alloc or std::length_error
+        return MEMALLOC;
+      }
+#else
       value.assign(v.data(), v.size());
+#endif
     }
     return error;
   }
