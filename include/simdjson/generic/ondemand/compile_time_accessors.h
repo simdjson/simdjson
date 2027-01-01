@@ -436,24 +436,16 @@ template<constevalutil::fixed_string Pointer>
 struct json_pointer_parser {
   static constexpr std::string_view pointer_str = Pointer.view();
 
-  // Unescape token: ~0 -> ~, ~1 -> /
-  static consteval void unescape_token(std::string_view src, char* dest, std::size_t& out_len) {
-    out_len = 0;
-    for (std::size_t i = 0; i < src.size(); ++i) {
-      if (src[i] == '~' && i + 1 < src.size()) {
-        if (src[i + 1] == '0') {
-          dest[out_len++] = '~';
-          ++i;
-        } else if (src[i + 1] == '1') {
-          dest[out_len++] = '/';
-          ++i;
-        } else {
-          dest[out_len++] = src[i];
-        }
-      } else {
-        dest[out_len++] = src[i];
-      }
+  // A pointer is empty or starts with '/', and '~' is always followed by '0' or '1'.
+  static consteval bool is_well_formed() {
+    if (pointer_str.empty()) { return true; }
+    if (pointer_str[0] != '/') { return false; }
+    for (std::size_t i = 0; i < pointer_str.size(); ++i) {
+      if (pointer_str[i] != '~') { continue; }
+      ++i;
+      if (i == pointer_str.size() || (pointer_str[i] != '0' && pointer_str[i] != '1')) { return false; }
     }
+    return true;
   }
 
   // Check if token is numeric
@@ -466,11 +458,14 @@ struct json_pointer_parser {
     return true;
   }
 
-  // Parse numeric token to index
+  // Parse numeric token to index. An index that does not fit in std::size_t is
+  // out of bounds: we return the largest value.
   static consteval std::size_t parse_index(std::string_view token) {
     std::size_t result = 0;
     for (char c : token) {
-      result = result * 10 + (c - '0');
+      const std::size_t digit = std::size_t(c - '0');
+      if (result > (std::size_t(-1) - digit) / 10) { return std::size_t(-1); }
+      result = result * 10 + digit;
     }
     return result;
   }
@@ -484,39 +479,39 @@ struct json_pointer_parser {
     return std::string_view::npos;
   }
 
-  // Count tokens in pointer
+  // Each token follows a '/' and may be empty.
   static consteval std::size_t count_tokens() {
-    if (pointer_str.empty() || pointer_str == "/") return 0;
-
     std::size_t count = 0;
-    std::size_t pos = pointer_str[0] == '/' ? 1 : 0;
-
-    while (pos < pointer_str.size()) {
-      ++count;
-      std::size_t next_slash = find_slash(pos);
-      if (next_slash == std::string_view::npos) break;
-      pos = next_slash + 1;
+    for (char c : pointer_str) {
+      if (c == '/') { ++count; }
     }
-
     return count;
   }
 
-  // Get Nth token
+  // Get Nth token, without unescaping it
   static consteval std::string_view get_token(std::size_t token_index) {
-    std::size_t pos = pointer_str[0] == '/' ? 1 : 0;
-    std::size_t current_token = 0;
-
-    while (current_token < token_index) {
-      std::size_t next_slash = find_slash(pos);
-      pos = next_slash + 1;
-      ++current_token;
-    }
-
+    std::size_t pos = 1;
+    for (; token_index > 0; --token_index) { pos = find_slash(pos) + 1; }
     std::size_t token_end = find_slash(pos);
-    if (token_end == std::string_view::npos) token_end = pointer_str.size();
-
+    if (token_end == std::string_view::npos) { token_end = pointer_str.size(); }
     return pointer_str.substr(pos, token_end - pos);
   }
+
+  // Nth token as an object key: ~0 -> ~, ~1 -> /
+  template <std::size_t TokenIndex>
+  struct key {
+    char data[get_token(TokenIndex).size() + 1]{};
+    std::size_t size{0};
+    consteval key() {
+      std::string_view token = get_token(TokenIndex);
+      for (std::size_t i = 0; i < token.size(); ++i) {
+        char c = token[i];
+        if (c == '~') { c = token[++i] == '0' ? '~' : '/'; }
+        data[size++] = c;
+      }
+    }
+    constexpr std::string_view view() const { return {data, size}; }
+  };
 };
 
 // JSON Pointer accessor
@@ -525,25 +520,17 @@ struct pointer_accessor {
   using parser = json_pointer_parser<Pointer>;
   static constexpr std::string_view pointer_view = Pointer.view();
   static constexpr std::size_t token_count = parser::count_tokens();
+  static_assert(parser::is_well_formed(), "Invalid JSON Pointer: it must be empty or start with '/', and '~' must be followed by '0' or '1'");
 
   // Validate pointer against struct definition
   static consteval bool validate_pointer() {
     if constexpr (!std::is_class_v<T>) {
       return true;
     }
-    if (pointer_view.empty()) {
-      return true;
-    }
 
     auto current_type = ^^T;
-    std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
-
-    while (pos < pointer_view.size()) {
-      // Extract token up to next /
-      std::size_t token_end = parser::find_slash(pos);
-      if (token_end == std::string_view::npos) token_end = pointer_view.size();
-
-      std::string_view token = pointer_view.substr(pos, token_end - pos);
+    for (std::size_t i = 0; i < token_count; ++i) {
+      std::string_view token = parser::get_token(i);
 
       if (parser::is_numeric(token)) {
         if (!path_accessor<T, Pointer>::is_array_like_reflected(current_type)) {
@@ -564,8 +551,6 @@ struct pointer_accessor {
 
         if (!found) return false;
       }
-
-      pos = token_end + 1;
     }
 
     return true;
@@ -580,11 +565,21 @@ struct pointer_accessor {
       constexpr std::string_view token = parser::get_token(TokenIndex);
 
       if constexpr (parser::is_numeric(token)) {
+        // Without a struct definition, the value may be an object with a numeric key.
+        if constexpr (!std::is_class_v<T>) {
+          json_type type;
+          SIMDJSON_TRY(current.type().get(type));
+          if (type == json_type::object) {
+            auto next_value = current.get_object().find_field_unordered(token);
+            return access_impl<TokenIndex + 1>(next_value);
+          }
+        }
         constexpr std::size_t index = parser::parse_index(token);
         auto next_value = current.get_array().at(index);
         return access_impl<TokenIndex + 1>(next_value);
       } else {
-        auto next_value = current.get_object().find_field_unordered(token);
+        static constexpr typename parser::template key<TokenIndex> key{};
+        auto next_value = current.get_object().find_field_unordered(key.view());
         return access_impl<TokenIndex + 1>(next_value);
       }
     }
@@ -598,7 +593,7 @@ struct pointer_accessor {
       static_assert(pointer_valid, "JSON Pointer does not match struct definition");
     }
 
-    if (pointer_view.empty() || pointer_view == "/") {
+    if (pointer_view.empty()) {
       if constexpr (requires { doc_or_val.get_value(); }) {
         return doc_or_val.get_value();
       } else {
@@ -633,16 +628,8 @@ private:
   template<typename U = T>
   static consteval std::enable_if_t<std::is_class_v<U>, std::meta::info> get_final_type() {
     auto current_type = ^^T;
-    if (pointer_view.empty()) {
-      return current_type;
-    }
-    std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
-
-    while (pos < pointer_view.size()) {
-      std::size_t token_end = parser::find_slash(pos);
-      if (token_end == std::string_view::npos) token_end = pointer_view.size();
-
-      std::string_view token = pointer_view.substr(pos, token_end - pos);
+    for (std::size_t i = 0; i < token_count; ++i) {
+      std::string_view token = parser::get_token(i);
 
       if (parser::is_numeric(token)) {
         current_type = path_accessor<T, "">::get_element_type_reflected(current_type);
@@ -656,8 +643,6 @@ private:
           }
         }
       }
-
-      pos = token_end + 1;
     }
 
     return current_type;

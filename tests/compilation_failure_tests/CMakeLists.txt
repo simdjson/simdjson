@@ -129,6 +129,10 @@ if (SIMDJSON_STATIC_REFLECTION_ENABLED)
   set_property(TEST to_json_unsupported_member_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION
     "no JSON writer for member inner::p of type int")
 
+  add_dual_compile_test(compiled_pointer_malformed)
+  set_property(TEST compiled_pointer_malformed_should_not_compile PROPERTY WILL_FAIL FALSE)
+  set_property(TEST compiled_pointer_malformed_should_not_compile PROPERTY PASS_REGULAR_EXPRESSION "Invalid JSON Pointer")
+
   # Misused annotations must fail to compile with a message that names the
   # problem: the text of std::meta::exception with exceptions, the name of the
   # function that stops the constant evaluation without them.
