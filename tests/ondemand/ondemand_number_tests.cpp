@@ -1268,8 +1268,68 @@ namespace number_tests {
     TEST_SUCCEED();
   }
 
+  // The bytes behind a document can be anything, also more digits.
+  bool root_number_before_any_padding() {
+    TEST_START();
+    ondemand::parser parser;
+    for (const char *space : {"", "\n", " \t\r\n"}) {
+      for (const char padding : {'\0', ' ', '5', '.', 'e', ',', ']', '"'}) {
+        const auto check = [&](const std::string &number, double expected, bool integer) {
+          std::string json = number + space;
+          const size_t length = json.size();
+          json.append(SIMDJSON_PADDING, padding);
+          ondemand::document doc;
+          double d;
+          ASSERT_SUCCESS( parser.iterate(json.data(), length, json.size()).get(doc) );
+          ASSERT_SUCCESS( doc.get_double().get(d) );
+          ASSERT_EQUAL( d, expected );
+          ondemand::number n;
+          ASSERT_SUCCESS( parser.iterate(json.data(), length, json.size()).get(doc) );
+          ASSERT_SUCCESS( doc.get_number().get(n) );
+          ASSERT_EQUAL( n.as_double(), expected );
+          int64_t i;
+          ASSERT_SUCCESS( parser.iterate(json.data(), length, json.size()).get(doc) );
+          ASSERT_EQUAL( doc.get_int64().get(i) == SUCCESS, integer );
+          return true;
+        };
+        if (!check("7", 7, true) || !check("-123456789", -123456789, true) || !check("3.25", 3.25, false) ||
+            !check("12345678.5", 12345678.5, false) || !check("1e3", 1000, false)) {
+          return false;
+        }
+      }
+    }
+    TEST_SUCCEED();
+  }
+
+  bool root_number_length_limit() {
+    TEST_START();
+    ondemand::parser parser;
+    for (const char *space : {"", "\n"}) {
+      for (const size_t length : {size_t(1082), size_t(1083), size_t(1084)}) {
+        std::string number = "0.";
+        number.append(length - number.size(), '5');
+        number += space;
+        const padded_string json(number);
+        ondemand::document doc;
+        double d;
+        ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+        ASSERT_EQUAL( doc.get_double().get(d), length <= 1082 ? SUCCESS : NUMBER_ERROR );
+      }
+      std::string digits(21, '9');
+      digits += space;
+      const padded_string json(digits);
+      ondemand::document doc;
+      bool integer;
+      ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+      ASSERT_SUCCESS( doc.is_integer().get(integer) );
+      ASSERT_FALSE( integer );
+    }
+    TEST_SUCCEED();
+  }
+
   bool run() {
-    return integer_digit_counts() &&
+    return integer_digit_counts() && root_number_before_any_padding() &&
+           root_number_length_limit() &&
            get_int32_values() &&
            get_uint32_values() &&
            get_uint16_values() &&

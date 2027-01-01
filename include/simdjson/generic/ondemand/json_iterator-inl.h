@@ -1115,8 +1115,9 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::optional_error(er
 }
 
 
-simdjson_warn_unused simdjson_inline bool json_iterator::copy_to_buffer(const uint8_t *json, uint32_t max_len, uint8_t *tmpbuf, size_t N) noexcept {
-  // This function is not expected to be called in performance-sensitive settings.
+template<size_t SIZE>
+simdjson_warn_unused simdjson_inline const uint8_t *json_iterator::terminated_root_number(const uint8_t *json, uint32_t max_len, uint8_t (&tmpbuf)[SIZE]) const noexcept {
+  static_assert(SIZE > SIMDJSON_PADDING, "The buffer needs room for a number and the padding");
   // peek_root_length() stops at the next structural index. Stage 1 omits the
   // comma or RS (0x1E) that separates stream documents, so that byte and the
   // whitespace around it remain in the span. RS is not a valid number finisher.
@@ -1138,14 +1139,20 @@ simdjson_warn_unused simdjson_inline bool json_iterator::copy_to_buffer(const ui
     }
     max_len--;
   }
-  // Let us guard against silly cases:
-  if((N < max_len) || (N == 0)) { return false; }
-  // Copy to the buffer.
-  std::memcpy(tmpbuf, json, max_len);
-  if(N > max_len) { // We pad whatever remains with ' '.
-    std::memset(tmpbuf + max_len, ' ', N - max_len);
+  constexpr size_t capacity = SIZE - SIMDJSON_PADDING;
+  if (max_len > capacity) {
+    return nullptr;
   }
-  return true;
+  // The document is followed by padding, so the character after the number can always be read.
+  if (max_len < capacity && !jsoncharutils::is_not_structural_or_whitespace(json[max_len])) {
+    return json;
+  }
+
+  std::memcpy(tmpbuf, json, max_len);
+  std::memset(tmpbuf + max_len, ' ', SIMDJSON_PADDING);
+  // The callers allow one character more than a number can have. The parser rejects it because of this zero.
+  tmpbuf[capacity] = 0;
+  return tmpbuf;
 }
 
 } // namespace ondemand
