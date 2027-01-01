@@ -371,12 +371,20 @@ struct simdjson_result : public internal::simdjson_result_base<T> {
    * @param value The variable to assign the value to. May not be set if there is an error.
    */
   template <typename U = T>
-  simdjson_warn_unused simdjson_inline error_code get(std::string &value) && noexcept {
+  simdjson_warn_unused inline error_code get(std::string &value) && noexcept {
     static_assert(std::is_same<U, std::string_view>::value, "SFINAE");
     std::string_view v;
     error_code error = std::forward<simdjson_result<T>>(*this).get(v);
     if (!error) {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+      try {
+        value.assign(v.data(), v.size());
+      } catch (...) { // std::bad_alloc or std::length_error
+        return MEMALLOC;
+      }
+#else
       value.assign(v.data(), v.size());
+#endif
     }
     return error;
   }
