@@ -587,6 +587,23 @@ simdjson_inline uint64_t escape_mask(escape_vector v) noexcept {
   return escape_bitmask(escape_flags(v));
 }
 
+struct finder {
+  static simdjson_inline size_t find(const std::string_view view,
+                                     size_t location) noexcept {
+    const size_t len = view.size();
+    const uint8_t *ptr = reinterpret_cast<const uint8_t *>(view.data());
+    size_t i = location;
+    while (i + 16 <= len) {
+      const uint64_t mask = escape_mask(escape_load16(ptr + i));
+      if (mask != 0) {
+        return i + trailing_zeroes(mask) / escape_mask_bits;
+      }
+      i += 16;
+    }
+    return find_next_json_quotable_character_scalar(view, i);
+  }
+};
+
 // Copies n bytes with n < 16, using overlapping loads and stores. It never
 // reads more than n bytes from src, nor writes more than n bytes to dst.
 simdjson_inline void copy_lt16(char *dst, const uint8_t *src,
@@ -713,6 +730,7 @@ simdjson_really_inline size_t write_string_escaped(const std::string_view input,
 // SSE2 with a 32-byte main loop. It has its own namespace because it is
 // compiled only when __AVX2__ is defined.
 namespace escape_avx2 {
+using finder = escape_sse2::finder;
 simdjson_really_inline size_t write_string_escaped(const std::string_view input, char *out) {
   using namespace escape_sse2;
   const size_t len = input.size();

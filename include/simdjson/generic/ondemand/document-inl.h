@@ -14,6 +14,7 @@
 #include "simdjson/generic/ondemand/object-inl.h"
 #include "simdjson/generic/ondemand/value_iterator-inl.h"
 #include "simdjson/generic/ondemand/deserialize.h"
+#include "simdjson/internal/json_escape.h"
 #endif // SIMDJSON_CONDITIONAL_INCLUDE
 
 #include <limits>
@@ -488,15 +489,90 @@ simdjson_inline simdjson_result<std::string_view> document::raw_json() noexcept 
     const uint8_t * next_token{iter.unsafe_pointer()};
     final_point = starting_point + 1;
     if(*starting_point == '"') {
-      while(final_point < next_token) {
-        uint8_t c = *final_point++;
-        if(c == '\\') {
-          final_point++;
-        } else if(c == '"') {
-          break;
+      const size_t raw_len = size_t(next_token - starting_point);
+      if(raw_len <= 16) {
+        // Short strings are cheaper to scan directly than to set up the finder.
+        const uint8_t *p = starting_point + 1;
+        while(p < next_token) {
+          uint8_t c = *p++;
+          if(c == '\\') {
+            p++;
+          } else if(c == '"') {
+            break;
+          }
+        }
+        if(p > next_token) { p = next_token; }
+        final_point = p;
+      } else {
+        const std::string_view raw(reinterpret_cast<const char *>(starting_point), raw_len);
+        size_t pos = 1;
+        bool early_escape = false;
+        const size_t probe_end = (std::min)(raw.size() - 1, size_t(9));
+        while(pos < probe_end) {
+          if(raw[pos] == '\\') {
+            pos += 2;
+            early_escape = true;
+            break;
+          }
+          if(raw[pos] == '"') {
+            early_escape = true;
+            break;
+          }
+          pos++;
+        }
+        if(early_escape) {
+          // Dense escapes near the start: the scalar loop is faster.
+          const uint8_t *p = starting_point + pos;
+          while(p < next_token) {
+            uint8_t c = *p++;
+            if(c == '\\') {
+              p++;
+            } else if(c == '"') {
+              break;
+            }
+          }
+          if(p > next_token) { p = next_token; }
+          final_point = p;
+        } else {
+          size_t dense_escapes = 0;
+          while(pos < raw.size()) {
+            const size_t search_from = pos;
+            pos = simdjson::internal::escape_best::finder::find(raw, pos);
+            if(pos >= raw.size()) { break; }
+            const char c = raw[pos];
+            if(c == '"') {
+              pos++;
+              break;
+            }
+            // A backslash escapes the next byte; a control byte is an ordinary
+            // byte of the raw token here.
+            pos += (c == '\\') ? 2 : 1;
+            if(pos > raw.size()) { break; }
+            if(pos - search_from < 32) {
+              if(++dense_escapes >= 2) {
+                // Escapes are dense: finish with the scalar loop instead of
+                // restarting the SIMD scan every few bytes.
+                const uint8_t *p = starting_point + pos;
+                while(p < next_token) {
+                  uint8_t cc = *p++;
+                  if(cc == '\\') {
+                    p++;
+                  } else if(cc == '"') {
+                    break;
+                  }
+                }
+                if(p > next_token) { p = next_token; }
+                pos = size_t(p - starting_point);
+                break;
+              }
+            } else {
+              dense_escapes = 0;
+            }
+          }
+          if(pos > raw.size()) { pos = raw.size(); }
+          final_point = starting_point + pos;
         }
       }
-      if(final_point > next_token) { final_point = next_token; }
     } else {
       while(final_point < next_token && !jsoncharutils::is_structural_or_whitespace(*final_point)
             && *final_point != '"' && *final_point != 0x1E && *final_point != 0) {
