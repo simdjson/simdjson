@@ -237,6 +237,15 @@ bool test_root_pointer() {
   auto obj = result.get_object();
   ASSERT_SUCCESS(obj.error());
 
+  // The empty pointer is valid for a typed accessor too.
+  ondemand::parser typed_parser;
+  ondemand::document typed_doc;
+  ASSERT_SUCCESS(typed_parser.iterate(TEST_USER_JSON).get(typed_doc));
+  auto typed_result = ondemand::json_path::at_pointer_compiled<User, "">(typed_doc);
+  ASSERT_SUCCESS(typed_result.error());
+  auto typed_obj = typed_result.get_object();
+  ASSERT_SUCCESS(typed_obj.error());
+
   TEST_SUCCEED();
 }
 
