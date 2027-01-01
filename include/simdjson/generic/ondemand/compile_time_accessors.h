@@ -531,6 +531,9 @@ struct pointer_accessor {
     if constexpr (!std::is_class_v<T>) {
       return true;
     }
+    if (pointer_view.empty()) {
+      return true;
+    }
 
     auto current_type = ^^T;
     std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
@@ -630,6 +633,9 @@ private:
   template<typename U = T>
   static consteval std::enable_if_t<std::is_class_v<U>, std::meta::info> get_final_type() {
     auto current_type = ^^T;
+    if (pointer_view.empty()) {
+      return current_type;
+    }
     std::size_t pos = pointer_view[0] == '/' ? 1 : 0;
 
     while (pos < pointer_view.size()) {
