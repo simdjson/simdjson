@@ -1714,6 +1714,9 @@ namespace document_stream_tests {
         long_escaped += "\\\\"; // two escaped backslashes
         long_escaped += std::string(40, 'c');
         long_escaped += "\"";
+        std::string dense_escaped = "\"";
+        for (int i = 0; i < 20; i++) { dense_escaped += "a\\\"b"; }
+        dense_escaped += "\"";
         const std::vector<test_case> cases = {
             {stream_format::whitespace_delimited, "true [1] false {\"a\":1}  \"s\" \n",
              {"true", "[1]", "false", "{\"a\":1}", "\"s\""}, 0},
@@ -1725,6 +1728,8 @@ namespace document_stream_tests {
             {stream_format::whitespace_delimited, "[1]  [2,", {"[1]"}, 3},
             {stream_format::whitespace_delimited, "1 " + long_escaped + " 2",
              {"1", long_escaped, "2"}, 0},
+            {stream_format::whitespace_delimited, "1 " + dense_escaped + " 2",
+             {"1", dense_escaped, "2"}, 0},
             {stream_format::comma_delimited, "1, [2] , {\"c\":3},\"q\" ,4",
              {"1", "[2]", "{\"c\":3}", "\"q\"", "4"}, 0},
             {stream_format::comma_delimited, "1, \"a\", [2,", {"1", "\"a\""}, 3},
