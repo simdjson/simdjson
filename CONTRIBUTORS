@@ -41,5 +41,6 @@ Hao Chen
 Nicolas Boyer
 Kim Walisch and Jatin Bhateja (AVX-512 bitset decoder)
 Fangzheng Zhang and Weiqiang Wan (AVX-512 kernel)
+RealTimeChris (minify optimizations)
 # if you have contributed to the project and your name does not
 # appear in this list, please let us know!

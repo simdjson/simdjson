@@ -2130,6 +2130,39 @@ namespace minify_tests {
     return true;
   }
 
+  // Compares with a scalar reference at all lengths around the block sizes. The
+  // buffers have the exact size so that sanitizers catch overflows.
+  bool test_against_reference() {
+    std::cout << "Running " << __func__ << std::endl;
+    // From no white space at all to mostly white space
+    const std::string_view alphabets[] = {"abc,:1", "abcdefghijklmnopqrst\" ", "ab\"\\ \t\n\r", "a \n"};
+    uint32_t seed = 1234;
+    for(const std::string_view alphabet : alphabets) {
+      for(size_t length = 0; length < 1100; length++) {
+        std::unique_ptr<char[]> input = std::make_unique<char[]>(length);
+        std::unique_ptr<char[]> output = std::make_unique<char[]>(length);
+        std::string expected;
+        bool in_string = false;
+        bool escaped = false;
+        for(size_t i = 0; i < length; i++) {
+          seed = seed * 1664525 + 1013904223;
+          const char c = alphabet[(seed >> 16) % alphabet.size()];
+          input[i] = c;
+          const bool is_space = c == ' ' || c == '\t' || c == '\n' || c == '\r';
+          if(in_string || !is_space) { expected += c; }
+          if(c == '"' && !escaped) { in_string = !in_string; }
+          escaped = c == '\\' && !escaped;
+        }
+        size_t newlength{};
+        const auto error = simdjson::minify(input.get(), length, output.get(), newlength);
+        ASSERT_EQUAL( error, in_string ? simdjson::UNCLOSED_STRING : simdjson::SUCCESS );
+        if(error) { continue; }
+        ASSERT_EQUAL( std::string_view(output.get(), newlength), std::string_view(expected) );
+      }
+    }
+    return true;
+  }
+
   bool test_single_quote() {
     std::cout << "Running " << __func__ << std::endl;
     const std::string test = "\"";
@@ -2190,6 +2223,7 @@ namespace minify_tests {
            test_empty() &&
            test_number() &&
            test_various_lengths2() &&
+           test_against_reference() &&
            test_various_lengths() &&
            test_single_quote() &&
            test_minify() &&
