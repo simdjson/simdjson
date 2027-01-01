@@ -1043,9 +1043,9 @@ simdjson_warn_unused simdjson_inline error_code json_iterator::unescape(raw_json
   auto saved_string_buf_loc = _string_buf_loc;
   std::string_view content;
   SIMDJSON_TRY( unescape(in, allow_replacement).get(content) );
-  internal::assign_utf8(receiver, content);
+  const bool assigned = internal::try_assign_utf8(receiver, content);
   _string_buf_loc = saved_string_buf_loc;
-  return SUCCESS;
+  return assigned ? SUCCESS : MEMALLOC;
 }
 
 simdjson_inline simdjson_result<std::string_view> json_iterator::unescape_wobbly(raw_json_string in) noexcept {

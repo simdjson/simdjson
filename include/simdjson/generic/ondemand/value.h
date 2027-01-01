@@ -359,10 +359,13 @@ public:
    * Performance: This method may be slower than get_string() or get_string(bool) because it may need to allocate memory.
    * We recommend you avoid allocating an std::string unless you need to.
    *
-   * This method is noexcept: if assigning to the receiver throws (e.g., std::bad_alloc),
-   * the program ends with std::terminate.
+   * This method is noexcept: if assigning to the receiver throws an exception other than
+   * std::bad_alloc, the program ends with std::terminate.
    *
-   * @returns INCORRECT_TYPE if the JSON value is not a string. Otherwise, we return SUCCESS.
+   * @returns INCORRECT_TYPE if the JSON value is not a string.
+   * @returns MEMALLOC if the receiver cannot allocate memory (std::bad_alloc). Without exceptions,
+   *          a failed allocation ends the program.
+   * @returns SUCCESS if the receiver was set to the string.
    */
   template <typename string_type>
   simdjson_warn_unused simdjson_inline error_code get_string(string_type& receiver, bool allow_replacement = false) noexcept;

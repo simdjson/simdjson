@@ -36,7 +36,17 @@ inline bool parser::dump_raw_tape(std::ostream &os) const noexcept {
 }
 
 inline simdjson_result<size_t> parser::read_file(std::string_view path) noexcept {
-  const std::string path_copy(path);
+  std::string path_copy;
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+  try {
+    path_copy.assign(path.data(), path.size());
+  } catch (...) { // std::bad_alloc or std::length_error
+    return MEMALLOC;
+  }
+#else
+  // Without exceptions, a failed allocation terminates the program.
+  path_copy.assign(path.data(), path.size());
+#endif
   // Open the file
   SIMDJSON_PUSH_DISABLE_WARNINGS
   SIMDJSON_DISABLE_DEPRECATED_WARNING // Disable CRT_SECURE warning on MSVC: manually verified this is safe
