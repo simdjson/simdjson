@@ -531,7 +531,7 @@ simdjson_unused simdjson_inline bool compute_nan_inf(const uint8_t* src, bool ne
 // It will return an error (false) if the parsed number is infinite.
 // The string parsing itself always succeeds. We know that there is at least
 // one digit.
-static bool parse_float_fallback(const uint8_t *ptr, double *outDouble) {
+inline bool parse_float_fallback(const uint8_t *ptr, double *outDouble) {
   *outDouble = simdjson::internal::from_chars(reinterpret_cast<const char *>(ptr));
   // We do not accept infinite values.
 
@@ -549,7 +549,7 @@ static bool parse_float_fallback(const uint8_t *ptr, double *outDouble) {
 // Same as parse_float_fallback, but for binary32 (float) values. Going through
 // the binary64 fallback and then rounding to binary32 would be subject to
 // double rounding, so we run the fallback algorithm directly on binary32.
-static bool parse_float_fallback(const uint8_t *ptr, float *outFloat) {
+inline bool parse_float_fallback(const uint8_t *ptr, float *outFloat) {
   *outFloat = simdjson::internal::from_chars_float(reinterpret_cast<const char *>(ptr));
   // We do not accept infinite values. See the binary64 version above for why we
   // do not use std::isfinite.

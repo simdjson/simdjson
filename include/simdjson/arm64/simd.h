@@ -155,7 +155,7 @@ namespace simd {
     static simdjson_inline uint8x16_t load_partial(const uint8_t *ptr, size_t n, const uint8_t *begin, uint8_t fill) {
       if (size_t(ptr - begin) + n >= 16) {
         const uint8x16_t window = vld1q_u8(ptr + n - 16);
-        const uint8x16_t shuffle = vld1q_u8(internal::shift_tail_mask + 16 - n);
+        const uint8x16_t shuffle = vld1q_u8(internal::shift_tail_mask(n));
         // vqtbl1q_u8 zeroes the bytes whose index is out of range.
         const uint8x16_t filler = vandq_u8(vcgeq_u8(shuffle, vdupq_n_u8(16)), vdupq_n_u8(fill));
         return vorrq_u8(vqtbl1q_u8(window, shuffle), filler);

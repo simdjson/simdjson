@@ -204,7 +204,7 @@ namespace simd {
     static simdjson_inline __m128i load_partial_16(const uint8_t *ptr, size_t n, const uint8_t *begin, uint8_t fill) {
       if (size_t(ptr - begin) + n >= 16) {
         const __m128i window = _mm_loadu_si128(reinterpret_cast<const __m128i *>(ptr + n - 16));
-        const __m128i shuffle = _mm_loadu_si128(reinterpret_cast<const __m128i *>(internal::shift_tail_mask + 16 - n));
+        const __m128i shuffle = _mm_loadu_si128(reinterpret_cast<const __m128i *>(internal::shift_tail_mask(n)));
         // _mm_shuffle_epi8 zeroes the bytes whose index has the high bit set.
         const __m128i filler = _mm_and_si128(_mm_cmplt_epi8(shuffle, _mm_setzero_si128()), _mm_set1_epi8(char(fill)));
         return _mm_or_si128(_mm_shuffle_epi8(window, shuffle), filler);

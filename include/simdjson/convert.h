@@ -148,7 +148,7 @@ auto_parser(padded_string_view const str) -> auto_parser<ondemand::parser*>;
  *
  * This functionality requires C++20 or better.
  */
-static constexpr convert::internal::to_adaptor<> from{};
+inline constexpr convert::internal::to_adaptor<> from{};
 
 } // namespace simdjson
 
