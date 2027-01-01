@@ -169,7 +169,7 @@ JSON Pointer (RFC 6901) uses slash-separated paths:
 | Syntax | Description | Example |
 |--------|-------------|---------|
 | `/field` | Field access | `/name`, `/address/city` |
-| `/index` | Array index | `/0`, `/1` |
+| `/index` | Array index, or key if the value is an object | `/0`, `/1` |
 | `~0` | Escaped `~` | `/field~0name` → field~name |
 | `~1` | Escaped `/` | `/field~1name` → field/name |
 
@@ -191,10 +191,13 @@ at_pointer_compiled<Car, "/model">(doc)
 at_pointer_compiled<Car, "/tire_pressure/0">(doc)
 at_pointer_compiled<Car, "/tire_pressure/1">(doc)
 
-// Root pointer (returns whole document)
+// The empty pointer returns the whole document
 at_pointer_compiled<Car, "">(doc)
-at_pointer_compiled<Car, "/">(doc)
 ```
+
+As with `at_pointer`, the pointer `/` is not the whole document: it refers to the member with the
+empty key (`""`). A malformed pointer, such as `name` (no leading `/`) or `/a~2` (invalid escape),
+does not compile.
 
 ## API Reference
 

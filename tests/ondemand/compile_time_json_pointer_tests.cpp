@@ -224,7 +224,7 @@ bool test_deep_nested_array() {
   TEST_SUCCEED();
 }
 
-// Test 8: Root pointer (empty or "/")
+// Test 8: Root pointer (empty)
 bool test_root_pointer() {
   TEST_START();
   ondemand::parser parser;
@@ -245,6 +245,13 @@ bool test_root_pointer() {
   ASSERT_SUCCESS(typed_result.error());
   auto typed_obj = typed_result.get_object();
   ASSERT_SUCCESS(typed_obj.error());
+
+  User user{};
+  using accessor = ondemand::json_path::pointer_accessor<User, "">;
+  ASSERT_SUCCESS(typed_parser.iterate(TEST_USER_JSON).get(typed_doc));
+  ASSERT_SUCCESS(accessor::extract_field(typed_doc, user));
+  ASSERT_EQUAL(user.name, "John Doe");
+  ASSERT_EQUAL(user.age, 30);
 
   TEST_SUCCEED();
 }
@@ -442,6 +449,11 @@ bool test_nested_struct_street() {
 
   TEST_SUCCEED();
 }
+
+// An empty token is the empty key: these structures have no such member.
+static_assert(!ondemand::json_path::pointer_accessor<User, "/">::validate_pointer());
+static_assert(!ondemand::json_path::pointer_accessor<Person, "/address/">::validate_pointer());
+static_assert(ondemand::json_path::pointer_accessor<User, "">::validate_pointer());
 
 // ============================================================================
 // Compile-Time Error Tests (Documentation Only - These Should NOT Compile)
