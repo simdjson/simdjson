@@ -312,7 +312,7 @@ public:
       if (std::meta::is_type(mem)) {
         auto name = std::meta::identifier_of(mem);
         if (name == "value_type") {
-          return mem;
+          return std::meta::dealias(mem); // value_type is an alias, and ^^value_type != ^^double
         }
       }
     }

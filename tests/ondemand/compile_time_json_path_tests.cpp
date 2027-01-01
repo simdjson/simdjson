@@ -1,6 +1,8 @@
 #include "simdjson.h"
 #include "test_ondemand.h"
+#include <array>
 #include <string>
+#include <vector>
 
 #if SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
 
@@ -41,6 +43,24 @@ struct Person {
   Address address;  // Nested struct
   std::vector<std::string> emails;  // Array field
 };
+
+struct Arrays {
+  std::vector<double> vec;
+  std::array<int, 2> arr;
+  double c_array[2];
+  std::vector<std::vector<int>> nested;
+  std::vector<Location> locations;
+};
+
+const padded_string TEST_ARRAYS_JSON = R"(
+{
+  "vec": [1.5, 2.5],
+  "arr": [7, 8],
+  "c_array": [3.5, 4.5],
+  "nested": [[1, 2], [3, 4]],
+  "locations": [{"latitude": 5.5, "longitude": 6.5}]
+}
+)"_padded;
 
 const padded_string TEST_USER_JSON = R"(
 {
@@ -225,6 +245,30 @@ bool test_path_mixed_notation_integer() {
   TEST_SUCCEED();
 }
 
+template <typename T, constevalutil::fixed_string Path, typename Element>
+bool extract_element(const padded_string &json, const Element &expected) {
+  ondemand::parser parser;
+  ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(json).get(doc));
+  Element element{};
+  using accessor = ondemand::json_path::path_accessor<T, Path>;
+  ASSERT_SUCCESS(accessor::extract_field(doc, element));
+  ASSERT_EQUAL(element, expected);
+  return true;
+}
+
+// Test 11: extract_field with a path that ends at an array element
+bool test_extract_field_array_element() {
+  TEST_START();
+  if (!extract_element<Person, ".emails[0]">(TEST_PERSON_JSON, std::string("jane@example.com"))) { return false; }
+  if (!extract_element<Arrays, ".vec[1]">(TEST_ARRAYS_JSON, 2.5)) { return false; }
+  if (!extract_element<Arrays, ".arr[1]">(TEST_ARRAYS_JSON, 8)) { return false; }
+  if (!extract_element<Arrays, ".c_array[1]">(TEST_ARRAYS_JSON, 4.5)) { return false; }
+  if (!extract_element<Arrays, ".nested[1][0]">(TEST_ARRAYS_JSON, 3)) { return false; }
+  if (!extract_element<Arrays, ".locations[0].longitude">(TEST_ARRAYS_JSON, 6.5)) { return false; }
+  TEST_SUCCEED();
+}
+
 } // namespace compile_time_json_path_tests
 
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -245,6 +289,7 @@ int main(int argc, char *argv[]) {
   if (!compile_time_json_path_tests::test_path_deep_nested()) { return EXIT_FAILURE; }
   if (!compile_time_json_path_tests::test_path_all_bracket_notation()) { return EXIT_FAILURE; }
   if (!compile_time_json_path_tests::test_path_mixed_notation_integer()) { return EXIT_FAILURE; }
+  if (!compile_time_json_path_tests::test_extract_field_array_element()) { return EXIT_FAILURE; }
 
   std::cout << "All compile-time JSON Path tests passed!" << std::endl;
   return EXIT_SUCCESS;

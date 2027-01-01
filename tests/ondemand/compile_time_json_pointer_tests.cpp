@@ -598,6 +598,21 @@ bool test_extract_field_pointer_car_year() {
   TEST_SUCCEED();
 }
 
+// Test 25: extract_field with an array element (JSON Pointer)
+bool test_extract_field_pointer_array_element() {
+  TEST_START();
+  ondemand::parser parser;
+  ondemand::document doc;
+  ASSERT_SUCCESS(parser.iterate(TEST_CAR_JSON).get(doc));
+
+  double pressure;
+  using accessor = ondemand::json_path::pointer_accessor<Car, "/tire_pressure/1">;
+  ASSERT_SUCCESS(accessor::extract_field(doc, pressure));
+  ASSERT_EQUAL(pressure, 39.9);
+
+  TEST_SUCCEED();
+}
+
 } // namespace compile_time_json_pointer_tests
 
 #endif // SIMDJSON_SUPPORTS_CONCEPTS && SIMDJSON_STATIC_REFLECTION
@@ -638,6 +653,7 @@ int main(int argc, char *argv[]) {
   if (!compile_time_json_pointer_tests::test_extract_field_pointer_email()) { return EXIT_FAILURE; }
   if (!compile_time_json_pointer_tests::test_extract_field_pointer_car_make()) { return EXIT_FAILURE; }
   if (!compile_time_json_pointer_tests::test_extract_field_pointer_car_year()) { return EXIT_FAILURE; }
+  if (!compile_time_json_pointer_tests::test_extract_field_pointer_array_element()) { return EXIT_FAILURE; }
 
   std::cout << "All compile-time JSON Pointer tests passed!" << std::endl;
   return EXIT_SUCCESS;
