@@ -310,6 +310,12 @@ std::string json = simdjson::to_json(p);
 The `skip` annotation also affects deserialization: the field keeps its default value
 and any corresponding key in the input JSON is ignored.
 
+Public base classes are serialized before the derived members, in base-clause
+order and depth first. All data members of a public base are serialized,
+including private and const members; non-public bases are not serialized. A
+base type repeated in the hierarchy (a diamond) is rejected at compile time
+when the repeated base contributes a duplicate JSON key.
+
 Other annotations, modelled after the Rust serde library, affect serialization:
 
 ```cpp
@@ -323,8 +329,9 @@ struct [[= simdjson::rename_all<simdjson::case_style::camel_case>]] Account {
 ```
 
 Enumerators can be renamed with `rename` (or `rename_all` on the enumeration), a
-structure annotated with `transparent` is serialized as its single data member, and the
-members of a member annotated with `flatten` are written in place of that member.
+structure annotated with `transparent` is serialized as its single data member and
+cannot have base classes, and the members of a member annotated with `flatten` are
+written in place of that member.
 See [Customizing (de)serialization with annotations](basics.md#customizing-deserialization-with-annotations)
 for the complete list, including the annotations that only affect deserialization
 (`alias`, `default_value`, `default_from`, `deny_unknown_fields`).
@@ -396,7 +403,8 @@ its `skip_serializing_if` predicate is true, and its `with<Adapter>` serializer
 is used.
 Requesting a member annotated with `flatten` by its name writes all of its
 members in place, as `to_json` does; each of its members can also be requested
-by its JSON key.
+by its JSON key. Public inherited members can be requested by their JSON keys;
+members of non-public bases are not extractable.
 
 ### Without `string_buffer` instance but with explicit error handling
 
