@@ -10,6 +10,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <new>
+#if SIMDJSON_SUPPORTS_CONCEPTS
+#include <optional>
+#endif
 #include <string>
 
 namespace {
@@ -319,6 +322,65 @@ bool dom_load_failure() {
 }
 
 #if __cpp_exceptions
+// Copying the path of the file to load may fail to allocate.
+bool dom_load_path_failure() {
+  TEST_START();
+  const std::string path(600, 'a');
+  dom::parser parser;
+  const size_t before = injected;
+  fail_at_least = path.size();
+  const error_code err = parser.load(path).error();
+  fail_at_least = 0;
+  if (injected == before) {
+    std::cout << "  injection did not fire, skipping" << std::endl;
+    TEST_SUCCEED();
+  }
+  ASSERT_ERROR( err, MEMALLOC );
+  ASSERT_ERROR( parser.load(path).error(), IO_ERROR );
+  TEST_SUCCEED();
+}
+
+// get(ondemand::value, receiver) must return MEMALLOC when the receiver cannot allocate.
+template <typename string_type, typename F>
+bool ondemand_receiver_failure(F get) {
+  const std::string text(600, 'a');
+  const padded_string json("{\"a\":\"" + text + "\",\"b\":1}");
+  ondemand::parser parser;
+  ondemand::document doc;
+  ondemand::value value;
+  string_type receiver{};
+  ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+  ASSERT_SUCCESS( doc["a"].get(value) );
+  const size_t before = injected;
+  fail_at_least = text.size();
+  const error_code err = get(value, receiver);
+  fail_at_least = 0;
+  if (injected == before) {
+    std::cout << "  injection did not fire, skipping" << std::endl;
+    return true;
+  }
+  ASSERT_ERROR( err, MEMALLOC );
+  // The document is still usable.
+  int64_t b;
+  ASSERT_SUCCESS( doc["b"].get_int64().get(b) );
+  ASSERT_EQUAL( b, 1 );
+  ASSERT_SUCCESS( parser.iterate(json).get(doc) );
+  ASSERT_SUCCESS( doc["a"].get(value) );
+  ASSERT_SUCCESS( get(value, receiver) );
+  ASSERT_TRUE( receiver == string_type(text) );
+  return true;
+}
+
+bool ondemand_get_string_failure() {
+  TEST_START();
+  if (!ondemand_receiver_failure<std::string>([](ondemand::value &v, std::string &s) { return v.get_string(s); })) { return false; }
+#if SIMDJSON_SUPPORTS_CONCEPTS
+  if (!ondemand_receiver_failure<std::string>([](ondemand::value &v, std::string &s) { return v.get(s); })) { return false; }
+  if (!ondemand_receiver_failure<std::optional<std::string>>([](ondemand::value &v, std::optional<std::string> &s) { return v.get(s); })) { return false; }
+#endif
+  TEST_SUCCEED();
+}
+
 // A string with no spare capacity, so that padding it must allocate.
 std::string tight_json() {
   std::string json = std::string(500, ' ') + "[1,2,3]";
@@ -380,6 +442,8 @@ bool run() {
 #if __cpp_exceptions
          ondemand_iterate_std_string_failure() &&
          ondemand_iterate_many_std_string_failure() &&
+         ondemand_get_string_failure() &&
+         dom_load_path_failure() &&
 #endif
          ondemand_structural_indexes_failure() &&
          ondemand_string_buffer_failure() &&

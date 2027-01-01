@@ -12,6 +12,7 @@
 #include "simdjson/concepts.h"
 #include "simdjson/constevalutil.h"
 
+#include <new>
 #if SIMDJSON_SUPPORTS_CHAR8_T
 #include <string>
 #include <string_view>
@@ -109,7 +110,7 @@ simdjson_inline std::u8string_view as_u8string_view(std::string_view v) noexcept
  * @private
  */
 template <typename string_type>
-simdjson_inline void assign_utf8(string_type &receiver, std::string_view content) noexcept {
+simdjson_inline void assign_utf8(string_type &receiver, std::string_view content) {
   receiver = content;
 }
 
@@ -121,7 +122,7 @@ simdjson_inline void assign_utf8(string_type &receiver, std::string_view content
  * @private
  */
 template <typename traits_type, typename allocator_type>
-simdjson_inline void assign_utf8(std::basic_string<char8_t, traits_type, allocator_type> &receiver, std::string_view content) noexcept {
+simdjson_inline void assign_utf8(std::basic_string<char8_t, traits_type, allocator_type> &receiver, std::string_view content) {
   receiver.assign(reinterpret_cast<const char8_t *>(content.data()), content.size());
 }
 
@@ -134,6 +135,28 @@ simdjson_inline void assign_utf8(std::basic_string_view<char8_t, traits_type> &r
   receiver = std::basic_string_view<char8_t, traits_type>(reinterpret_cast<const char8_t *>(content.data()), content.size());
 }
 #endif // SIMDJSON_SUPPORTS_CHAR8_T
+
+/**
+ * Same as assign_utf8, but returns false if the receiver cannot allocate. Any
+ * other exception, from a user-defined receiver, terminates the program.
+ * Never inlined, to keep the exception handling out of the callers: get_string is
+ * on the hot path.
+ * @private
+ */
+template <typename string_type>
+simdjson_warn_unused simdjson_never_inline bool try_assign_utf8(string_type &receiver, std::string_view content) noexcept {
+#if defined(__cpp_exceptions) || defined(_CPPUNWIND)
+  try {
+    assign_utf8(receiver, content);
+  } catch (const std::bad_alloc &) {
+    return false;
+  }
+#else
+  // Without exceptions, a failed allocation terminates the program.
+  assign_utf8(receiver, content);
+#endif
+  return true;
+}
 
 } // namespace internal
 } // namespace simdjson
