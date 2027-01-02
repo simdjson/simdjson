@@ -398,6 +398,10 @@ consteval auto make_enum_names() {
   return names;
 }
 
+// One table for each enumeration, shared by the checked and unchecked writers.
+template <class T>
+inline constexpr auto cached_enum_names = make_enum_names<T, *make_enum_layout<T>()>();
+
 // Write the "key":value pairs of the members of t (without the braces), each
 // preceded by a comma unless it is the first one. The members of a member
 // annotated with flatten are written in its place.
@@ -645,7 +649,7 @@ simdjson_really_inline void atom(W &w, const T &e) {
   constexpr auto layout = annotation_detail::make_enum_layout<T>();
   if constexpr (layout) {
     // Comparing with each enumerator in turn mispredicts when the values vary.
-    static constexpr auto names = annotation_detail::make_enum_names<T, *layout>();
+    constexpr const auto &names = annotation_detail::cached_enum_names<T>;
     const uint64_t index = static_cast<uint64_t>(static_cast<std::underlying_type_t<T>>(e)) - layout->first;
     if (index < layout->size && names[index].size != 0) {
       if (!w.ensure(layout->width)) {
