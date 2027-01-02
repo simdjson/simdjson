@@ -2814,6 +2814,25 @@ bool wide_table_ordered_and_shuffled_test() {
   ASSERT_EQUAL(close_cols.size(), size_t(3));
   ASSERT_EQUAL(close_cols[0], close_cols[1]);
   ASSERT_EQUAL(close_cols[1], close_cols[2]);
+  // Verify shuffled long keys sharing a 240-byte prefix align cleanly through
+  // the word-at-a-time hash index and prefix-match fallback.
+  {
+    const std::string prefix(240, 'p');
+    const std::string k0 = prefix + "_alpha";
+    const std::string k1 = prefix + "_beta";
+    const std::string k2 = prefix + "_gamma";
+    const std::string long_json =
+        "[{\"" + k0 + "\":1,\"" + k1 + "\":2,\"" + k2 + "\":3},"
+        "{\"" + k0 + "\":10,\"" + k2 + "\":30,\"" + k1 + "\":20},"
+        "{\"" + k2 + "\":300,\"" + k1 + "\":200,\"" + k0 + "\":100}]";
+    simdjson::fractured_json_options long_opts;
+    long_opts.max_total_line_length = 1200;
+    long_opts.enable_compact_multiline = false;
+    long_opts.always_expand_depth = 0;
+    auto long_formatted = simdjson::fractured_json_string(long_json, long_opts);
+    ASSERT_TRUE(reparses_valid(long_formatted, long_opts));
+    ASSERT_EQUAL(count_newlines(long_formatted), size_t(4));
+  }
   std::cout << "Wide table ordered and shuffled test passed." << std::endl;
   return true;
 }
@@ -2897,6 +2916,22 @@ bool table_format_escaped_key_no_colon_padding_test() {
   ASSERT_TRUE(reparses_valid(formatted, opts));
   ASSERT_TRUE(formatted.find("\"" + key_body + "\\n\":1 ,") != std::string::npos);
   ASSERT_TRUE(formatted.find("\"" + key_body + "\\n\":22,") != std::string::npos);
+  // Verify a long (>256 byte) key ending in \n with colon_padding = false also
+  // stays within the exact escaped buffer margin under AddressSanitizer.
+  {
+    const std::string long_key(300, 'u');
+    const std::string long_json =
+        "[{\"" + long_key + "\\n\":1,\"z\":2},"
+        "{\"" + long_key + "\\n\":22,\"z\":3}]";
+    simdjson::fractured_json_options long_opts;
+    long_opts.colon_padding = false;
+    long_opts.max_total_line_length = 400;
+    long_opts.enable_compact_multiline = false;
+    long_opts.always_expand_depth = 0;
+    auto long_formatted = simdjson::fractured_json_string(long_json, long_opts);
+    ASSERT_TRUE(reparses_valid(long_formatted, long_opts));
+    ASSERT_TRUE(long_formatted.find("\"" + long_key + "\\n\":1 ,") != std::string::npos);
+  }
   std::cout << "Table format escaped key no colon padding test passed." << std::endl;
   return true;
 }

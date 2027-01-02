@@ -9,6 +9,7 @@
 #include "simdjson/internal/tape_type.h"
 
 #include <cstdint>
+#include <cstring>
 #include <vector>
 #include <string>
 #include <string_view>
@@ -62,11 +63,37 @@ struct table_column_map {
   size_t count = 0;
 
   static simdjson_inline uint64_t hash_key(std::string_view key) noexcept {
-    uint64_t h = 14695981039346656037ULL;
-    for (char c : key) {
-      h ^= static_cast<uint64_t>(static_cast<unsigned char>(c));
-      h *= 1099511628211ULL;
+    const char* p = key.data();
+    size_t len = key.size();
+    const uint64_t mul = 0x9e3779b97f4a7c15ULL;
+    uint64_t h1 = mul ^ (static_cast<uint64_t>(len) * 0xbf58476d1ce4e5b9ULL);
+    uint64_t h2 = 0x94d049bb133111ebULL;
+    while (len >= 16) {
+      uint64_t w1;
+      uint64_t w2;
+      std::memcpy(&w1, p, 8);
+      std::memcpy(&w2, p + 8, 8);
+      h1 = (h1 ^ w1) * mul;
+      h2 = (h2 ^ w2) * mul;
+      p += 16;
+      len -= 16;
     }
+    if (len >= 8) {
+      uint64_t w;
+      std::memcpy(&w, p, 8);
+      h1 = (h1 ^ w) * mul;
+      p += 8;
+      len -= 8;
+    }
+    if (len > 0) {
+      uint64_t tail = 0;
+      std::memcpy(&tail, p, len);
+      h2 = (h2 ^ tail) * mul;
+    }
+    uint64_t h = h1 ^ (h2 >> 17) ^ (h2 << 47);
+    h ^= h >> 33;
+    h *= 0xff51afd7ed558ccdULL;
+    h ^= h >> 33;
     return h;
   }
 
@@ -78,7 +105,10 @@ struct table_column_map {
   bool empty() const noexcept { return count == 0; }
 
   void grow();
+  size_t find_with_hash(std::string_view key, uint64_t h,
+                        const std::vector<table_column>& columns) const noexcept;
   size_t find(std::string_view key, const std::vector<table_column>& columns) const noexcept;
+  void insert_with_hash(uint64_t h, size_t col_idx);
   void insert(std::string_view key, size_t col_idx);
 };
 
@@ -322,8 +352,11 @@ private:
                             bool& out_is_nested,
                             size_t width_limit) const;
 
-  /** Populate a newly discovered object column's metadata and pre-escaped key. */
+  /** Populate a newly discovered object column's key and rendered width. */
   void init_object_column(table_column& col, std::string_view key) const;
+
+  /** Pre-escape formatted_key for surviving columns of a table that will be formatted. */
+  void populate_formatted_keys(std::vector<table_column>& columns) const;
 
   /** Rendered width of a row, assuming each column's current width. */
   size_t compute_columns_width(const std::vector<table_column>& columns, bool is_nested) const;

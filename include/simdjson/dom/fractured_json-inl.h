@@ -45,12 +45,12 @@ inline void table_column_map::grow() {
   slots.swap(new_slots);
 }
 
-inline size_t table_column_map::find(std::string_view key,
-                                     const std::vector<table_column>& columns) const noexcept {
+inline size_t table_column_map::find_with_hash(std::string_view key,
+                                               uint64_t h,
+                                               const std::vector<table_column>& columns) const noexcept {
   if (slots.empty()) {
     return columns.size();
   }
-  const uint64_t h = hash_key(key);
   const size_t mask = slots.size() - 1;
   size_t pos = static_cast<size_t>(h) & mask;
   while (true) {
@@ -65,11 +65,18 @@ inline size_t table_column_map::find(std::string_view key,
   }
 }
 
-inline void table_column_map::insert(std::string_view key, size_t col_idx) {
+inline size_t table_column_map::find(std::string_view key,
+                                     const std::vector<table_column>& columns) const noexcept {
+  if (slots.empty()) {
+    return columns.size();
+  }
+  return find_with_hash(key, hash_key(key), columns);
+}
+
+inline void table_column_map::insert_with_hash(uint64_t h, size_t col_idx) {
   if ((count + 1) * 2 >= slots.size()) {
     grow();
   }
-  const uint64_t h = hash_key(key);
   const size_t mask = slots.size() - 1;
   size_t pos = static_cast<size_t>(h) & mask;
   while (slots[pos].index != empty_slot) {
@@ -77,6 +84,10 @@ inline void table_column_map::insert(std::string_view key, size_t col_idx) {
   }
   slots[pos] = slot(h, static_cast<uint32_t>(col_idx));
   count++;
+}
+
+inline void table_column_map::insert(std::string_view key, size_t col_idx) {
+  insert_with_hash(hash_key(key), col_idx);
 }
 
 //
@@ -537,23 +548,35 @@ inline table_column_type structure_analyzer::classify_table_value(dom::element_t
 }
 
 inline void structure_analyzer::init_object_column(table_column& col, std::string_view key) const {
-  const bool colon_pad = current_opts_->colon_padding;
   col.key.assign(key.data(), key.size());
   col.has_key = true;
-  // write_string_escaped requires up to 6 bytes per input byte because
-  // escape_json_char always writes 6 bytes for any control character.
-  col.formatted_key.resize(6 * key.size() + 4);
-  char* dst = &col.formatted_key[0];
-  *dst++ = '"';
-  const size_t escaped_len = escape_best::write_string_escaped(key, dst);
-  dst += escaped_len;
-  *dst++ = '"';
-  *dst++ = ':';
-  if (colon_pad) {
-    *dst++ = ' ';
+  col.key_width = estimate_string_length(key);
+}
+
+inline void structure_analyzer::populate_formatted_keys(std::vector<table_column>& columns) const {
+  const bool colon_pad = current_opts_->colon_padding;
+  const size_t suffix_len = colon_pad ? 2 : 1; // ": " or ":"
+  for (table_column& col : columns) {
+    if (col.has_key) {
+      // col.key_width is already 2 + escaped_len. Add 4 bytes of write margin
+      // beyond the final length because escape_json_char always stores 6 bytes
+      // for control characters (even 2-byte escapes such as \n).
+      const size_t final_len = col.key_width + suffix_len;
+      col.formatted_key.resize(final_len + 4);
+      char* dst = &col.formatted_key[0];
+      *dst++ = '"';
+      dst += escape_best::write_string_escaped(col.key, dst);
+      *dst++ = '"';
+      *dst++ = ':';
+      if (colon_pad) {
+        *dst++ = ' ';
+      }
+      col.formatted_key.resize(final_len);
+    }
+    if (!col.children.empty()) {
+      populate_formatted_keys(col.children);
+    }
   }
-  col.key_width = 2 + escaped_len;
-  col.formatted_key.resize(static_cast<size_t>(dst - col.formatted_key.data()));
 }
 
 struct vector_row_source {
@@ -598,6 +621,7 @@ inline void structure_analyzer::build_table_columns_impl(
   out_is_nested = false;
 
   const size_t comma_len = current_opts_->comma_padding ? 2 : 1;
+  const size_t colon_len = current_opts_->colon_padding ? 2 : 1;
   size_t min_row_width = 2; // "{}" or "[]"
   bool aborted = false;
   std::vector<size_t> column_counts;
@@ -623,21 +647,25 @@ inline void structure_analyzer::build_table_columns_impl(
       size_t field_idx = 0;
       for (dom::key_value_pair field : obj) {
         size_t col_idx = out_columns.size();
+        uint64_t key_hash = 0;
+        bool hashed = false;
         // Fast path: when rows share key order, match directly without hashing.
         if (field_idx < out_columns.size() && out_columns[field_idx].key == field.key) {
           col_idx = field_idx;
         } else if (!out_key_index.empty()) {
-          col_idx = out_key_index.find(field.key, out_columns);
+          key_hash = table_column_map::hash_key(field.key);
+          hashed = true;
+          col_idx = out_key_index.find_with_hash(field.key, key_hash, out_columns);
         }
 
         if (col_idx == out_columns.size()) {
           out_columns.emplace_back();
           table_column& col = out_columns.back();
           init_object_column(col, field.key);
-          out_key_index.insert(field.key, col_idx);
+          out_key_index.insert_with_hash(hashed ? key_hash : table_column_map::hash_key(field.key), col_idx);
           column_last_row.push_back(0);
           column_counts.push_back(0);
-          min_row_width += col.formatted_key.size() + 1 + (col_idx > 0 ? comma_len : 0);
+          min_row_width += col.key_width + colon_len + 1 + (col_idx > 0 ? comma_len : 0);
           if (width_limit != fractured_no_node && min_row_width > width_limit) {
             aborted = true;
             return false;
@@ -923,6 +951,19 @@ inline bool structure_analyzer::check_array_uniformity(const dom::array& arr,
   }
 
   tm.table_row_width = width;
+  // Only pre-escape formatted keys for surviving columns if this array can
+  // actually be laid out as a table or aligned compact multiline.
+  const bool can_format_table = (width <= budget) ||
+      (current_opts_->enable_compact_multiline &&
+       static_cast<size_t>(m.complexity) <= current_opts_->max_compact_array_complexity + 1 &&
+       child_count >= current_opts_->min_compact_array_row_items &&
+       (full_width + comma_len) * current_opts_->min_compact_array_row_items <= row_pack_space);
+  if (can_format_table) {
+    populate_formatted_keys(tm.columns);
+  } else {
+    tm.columns.clear();
+    tm.key_index.clear();
+  }
   nodes_[node_idx].aux = static_cast<uint32_t>(tables_.size());
   nodes_[node_idx].flags |= element_metrics::flag_has_table;
   tables_.push_back(std::move(tm));
@@ -936,9 +977,10 @@ inline size_t structure_analyzer::compute_columns_width(const std::vector<table_
     width += 2;
   }
 
+  const size_t colon_len = current_opts_->colon_padding ? 2 : 1;
   for (const table_column& col : columns) {
     if (col.has_key) {
-      width += col.formatted_key.size();
+      width += col.key_width + colon_len;
     }
     width += col.width;
   }
@@ -1524,23 +1566,18 @@ inline void fractured_string_builder::format_table_object_row(
 
   // Check key order before writing anything so out-of-order rows never format
   // nested cells twice (which would be exponential in nesting depth).
-  bool in_order = false;
-  if (row_metrics.child_count == num_columns) {
-    in_order = true;
-    size_t check_idx = 0;
+  size_t prefix_match = 0;
+  const bool full_row = (row_metrics.child_count == num_columns);
+  if (full_row) {
     for (dom::key_value_pair field : obj) {
-      if (simdjson_unlikely(check_idx >= num_columns || field.key != columns[check_idx].key)) {
-        in_order = false;
+      if (simdjson_unlikely(prefix_match >= num_columns || field.key != columns[prefix_match].key)) {
         break;
       }
-      check_idx++;
-    }
-    if (check_idx != num_columns) {
-      in_order = false;
+      prefix_match++;
     }
   }
 
-  if (in_order) {
+  if (full_row && prefix_match == num_columns) {
     const size_t first_child = static_cast<size_t>(row_metrics.first_child);
     size_t col_idx = 0;
     for (dom::key_value_pair field : obj) {
@@ -1582,8 +1619,8 @@ inline void fractured_string_builder::format_table_object_row(
     return;
   }
 
-  // General path for sparse or out-of-order rows: single O(C) pass using
-  // positional fast path + flat hash lookup.
+  // General path for sparse or out-of-order rows: single O(C) pass reusing the
+  // already-verified prefix and flat hash lookup.
   const size_t base = scratch_found_.size();
   scratch_found_.resize(base + num_columns, 0);
   scratch_values_.resize(base + num_columns);
@@ -1594,7 +1631,11 @@ inline void fractured_string_builder::format_table_object_row(
   size_t field_idx = 0;
   for (dom::key_value_pair field : obj) {
     size_t col_idx;
-    if (field_idx < num_columns && columns[field_idx].key == field.key) {
+    if (field_idx < prefix_match) {
+      col_idx = field_idx;
+    } else if (full_row && field_idx == prefix_match) {
+      col_idx = key_index.find(field.key, columns);
+    } else if (field_idx < num_columns && columns[field_idx].key == field.key) {
       col_idx = field_idx;
     } else {
       col_idx = key_index.find(field.key, columns);
