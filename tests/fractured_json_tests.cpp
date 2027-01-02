@@ -2621,6 +2621,423 @@ bool no_trailing_whitespace_test() {
   return true;
 }
 
+static bool reparses_valid(const std::string& formatted,
+                           const simdjson::fractured_json_options& opts) {
+  simdjson::dom::parser parser;
+  simdjson::dom::element doc;
+  if (parser.parse(formatted).get(doc) != simdjson::SUCCESS) {
+    return false;
+  }
+  return simdjson::fractured_json(doc, opts) == formatted;
+}
+
+// Verify SIMD escaped_string_length agrees with write_string_escaped and scalar
+// fallback across all block/tail length boundaries (0..129) and escape kinds.
+bool simd_escaped_string_length_boundaries_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  const char specials[] = {'"', '\\', '\b', '\f', '\n', '\r', '\t', '\x00', '\x01', '\x1f'};
+  const size_t lengths[] = {0, 1, 2, 3, 4, 5, 7, 8, 9, 15, 16, 17, 23, 24, 31, 32, 33, 47, 48, 63, 64, 65, 129};
+
+  std::vector<char> out_buf(129 * 6 + 16);
+  for (size_t len : lengths) {
+    // Plain ASCII string (no escapes)
+    std::string plain(len, 'x');
+    size_t best_len = simdjson::internal::escape_best::escaped_string_length(plain);
+    size_t scalar_len = simdjson::internal::escape_scalar::escaped_string_length(plain);
+    size_t written = simdjson::internal::escape_best::write_string_escaped(plain, out_buf.data());
+    ASSERT_EQUAL(best_len, len);
+    ASSERT_EQUAL(best_len, scalar_len);
+    ASSERT_EQUAL(best_len, written);
+
+    if (len == 0) {
+      continue;
+    }
+
+    // Place each escapable byte at critical positions (start, middle, block edges, end)
+    size_t positions[10];
+    size_t num_positions = 0;
+    positions[num_positions++] = 0;
+    positions[num_positions++] = len / 2;
+    positions[num_positions++] = len - 1;
+    if (len > 3) { positions[num_positions++] = 3; }
+    if (len > 7) { positions[num_positions++] = 7; }
+    if (len > 8) { positions[num_positions++] = 8; }
+    if (len > 15) { positions[num_positions++] = 15; }
+    if (len > 16) { positions[num_positions++] = 16; }
+    if (len > 31) { positions[num_positions++] = 31; }
+    if (len > 32) { positions[num_positions++] = 32; }
+
+    for (char sp : specials) {
+      for (size_t pi = 0; pi < num_positions; pi++) {
+        const size_t pos = positions[pi];
+        std::string s(len, 'a');
+        s[pos] = sp;
+        size_t bl = simdjson::internal::escape_best::escaped_string_length(s);
+        size_t sl = simdjson::internal::escape_scalar::escaped_string_length(s);
+        size_t wl = simdjson::internal::escape_best::write_string_escaped(s, out_buf.data());
+        ASSERT_EQUAL(bl, sl);
+        ASSERT_EQUAL(bl, wl);
+      }
+      // Multiple escapes in the same string
+      std::string multi(len, 'a');
+      multi[0] = sp;
+      multi[len - 1] = sp;
+      if (len > 16) {
+        multi[15] = '"';
+        multi[16] = '\x03';
+      }
+      size_t bl = simdjson::internal::escape_best::escaped_string_length(multi);
+      size_t sl = simdjson::internal::escape_scalar::escaped_string_length(multi);
+      size_t wl = simdjson::internal::escape_best::write_string_escaped(multi, out_buf.data());
+      ASSERT_EQUAL(bl, sl);
+      ASSERT_EQUAL(bl, wl);
+    }
+  }
+  std::cout << "SIMD escaped string length boundaries test passed." << std::endl;
+  return true;
+}
+
+// Verify division-free integer length estimation across all power-of-10
+// boundaries and signed/unsigned 64-bit extremes via table column alignment.
+bool integer_digit_count_boundaries_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  std::string json = "[";
+  std::vector<std::string> nums = {
+      "0", "1", "9", "10", "99", "100", "999", "1000",
+      "99999999", "100000000", "999999999", "1000000000",
+      "999999999999999999", "1000000000000000000",
+      "9223372036854775807", "9223372036854775808",
+      "9999999999999999999", "10000000000000000000",
+      "18446744073709551615",
+      "-1", "-9", "-10", "-99", "-100",
+      "-999999999", "-1000000000",
+      "-9223372036854775807", "-9223372036854775808"
+  };
+  for (size_t i = 0; i < nums.size(); i++) {
+    if (i > 0) { json += ","; }
+    json += "{\"n\":" + nums[i] + ",\"x\":1}";
+  }
+  json += "]";
+
+  simdjson::fractured_json_options opts;
+  opts.max_total_line_length = 80;
+  opts.enable_compact_multiline = false;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+
+  // Every row must align `"x": 1` at the exact same column (column width of `n` is 20).
+  size_t expected_x_col = std::string::npos;
+  size_t pos = 0;
+  size_t row_count = 0;
+  while (pos < formatted.size()) {
+    size_t nl = formatted.find('\n', pos);
+    std::string line = (nl == std::string::npos)
+        ? formatted.substr(pos) : formatted.substr(pos, nl - pos);
+    size_t x_pos = line.find("\"x\": 1");
+    if (x_pos != std::string::npos) {
+      if (expected_x_col == std::string::npos) {
+        expected_x_col = x_pos;
+      } else {
+        ASSERT_EQUAL(x_pos, expected_x_col);
+      }
+      row_count++;
+    }
+    if (nl == std::string::npos) { break; }
+    pos = nl + 1;
+  }
+  ASSERT_EQUAL(row_count, nums.size());
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  std::cout << "Integer digit count boundaries test passed." << std::endl;
+  return true;
+}
+
+// Verify wide object tables (>64 columns) exercising both the zero-scratch
+// in-order path, the out-of-order hash lookup + rewind path, sparse/missing
+// columns, and escaped keys.
+bool wide_table_ordered_and_shuffled_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  const size_t cols = 80;
+  std::string json = "[";
+  // Row 0: canonical order with all 80 keys (including escaped keys at col 0 and 79)
+  json += "{";
+  for (size_t c = 0; c < cols; c++) {
+    if (c > 0) { json += ","; }
+    if (c == 0) {
+      json += "\"k\\\"0\":1";
+    } else if (c == cols - 1) {
+      json += "\"k\\n79\":100";
+    } else {
+      json += "\"c" + std::to_string(c) + "\":" + std::to_string(c);
+    }
+  }
+  json += "},";
+  // Row 1: reversed key order (triggers rewind + flat hash lookup)
+  json += "{";
+  for (size_t i = 0; i < cols; i++) {
+    size_t c = cols - 1 - i;
+    if (i > 0) { json += ","; }
+    if (c == 0) {
+      json += "\"k\\\"0\":22";
+    } else if (c == cols - 1) {
+      json += "\"k\\n79\":2";
+    } else {
+      json += "\"c" + std::to_string(c) + "\":" + std::to_string(c * 10);
+    }
+  }
+  json += "},";
+  // Row 2: sparse subset missing first, middle, and last columns
+  json += "{\"c10\":5,\"c1\":99,\"c50\":7}";
+  json += "]";
+
+  simdjson::fractured_json_options opts;
+  opts.max_total_line_length = 1200;
+  opts.enable_compact_multiline = false;
+  opts.always_expand_depth = 0;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+
+  // All 3 rows must have identical closing brace column positions (aligned table)
+  std::vector<size_t> close_cols;
+  size_t pos = 0;
+  while (pos < formatted.size()) {
+    size_t nl = formatted.find('\n', pos);
+    std::string line = (nl == std::string::npos)
+        ? formatted.substr(pos) : formatted.substr(pos, nl - pos);
+    // Ensure no trailing whitespace on any line
+    ASSERT_TRUE(line.empty() || line.back() != ' ');
+    size_t brace = line.rfind('}');
+    if (brace != std::string::npos) {
+      close_cols.push_back(brace);
+    }
+    if (nl == std::string::npos) { break; }
+    pos = nl + 1;
+  }
+  ASSERT_EQUAL(close_cols.size(), size_t(3));
+  ASSERT_EQUAL(close_cols[0], close_cols[1]);
+  ASSERT_EQUAL(close_cols[1], close_cols[2]);
+  // Verify shuffled long keys sharing a 240-byte prefix align cleanly through
+  // the word-at-a-time hash index and prefix-match fallback.
+  {
+    const std::string prefix(240, 'p');
+    const std::string k0 = prefix + "_alpha";
+    const std::string k1 = prefix + "_beta";
+    const std::string k2 = prefix + "_gamma";
+    const std::string long_json =
+        "[{\"" + k0 + "\":1,\"" + k1 + "\":2,\"" + k2 + "\":3},"
+        "{\"" + k0 + "\":10,\"" + k2 + "\":30,\"" + k1 + "\":20},"
+        "{\"" + k2 + "\":300,\"" + k1 + "\":200,\"" + k0 + "\":100}]";
+    simdjson::fractured_json_options long_opts;
+    long_opts.max_total_line_length = 1200;
+    long_opts.enable_compact_multiline = false;
+    long_opts.always_expand_depth = 0;
+    auto long_formatted = simdjson::fractured_json_string(long_json, long_opts);
+    ASSERT_TRUE(reparses_valid(long_formatted, long_opts));
+    ASSERT_EQUAL(count_newlines(long_formatted), size_t(4));
+  }
+  std::cout << "Wide table ordered and shuffled test passed." << std::endl;
+  return true;
+}
+
+// Verify skewed uniform arrays (many tiny rows + one oversized row) do not
+// falsely fall back to non-uniform compact multiline, while duplicate-key rows
+// still disable table/aligned-compact layout.
+bool table_oversized_skewed_row_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  {
+    // 9 short array rows + 1 oversized array row: must expand, not compact-pack.
+    std::string json = "[[1],[1],[1],[1],[1],[1],[1],[1],[1],[";
+    for (int i = 0; i < 40; i++) {
+      if (i > 0) { json += ","; }
+      json += std::to_string(100 + i);
+    }
+    json += "]]";
+    simdjson::fractured_json_options opts;
+    opts.max_total_line_length = 80;
+    auto formatted = simdjson::fractured_json_string(json, opts);
+    ASSERT_TRUE(reparses_valid(formatted, opts));
+    // Expanded mode puts each [1] on its own line rather than "[1], [1], [1]"
+    ASSERT_EQUAL(formatted.find("[1], [1]"), std::string::npos);
+  }
+  {
+    // 9 short object rows + 1 oversized object row with duplicate key:
+    // duplicate key disables uniformity, allowing non-uniform compact multiline.
+    std::string json = "[{\"a\":1},{\"a\":1},{\"a\":1},{\"a\":1},{\"a\":1},{\"a\":1},"
+                       "{\"a\":1},{\"a\":1},{\"a\":1},{\"a\":1,\"a\":\"" +
+                       std::string(90, 'z') + "\"}]";
+    simdjson::fractured_json_options opts;
+    opts.max_total_line_length = 80;
+    auto formatted = simdjson::fractured_json_string(json, opts);
+    ASSERT_TRUE(formatted.find("{\"a\": 1}, {\"a\": 1}") != std::string::npos);
+  }
+  std::cout << "Table oversized skewed row test passed." << std::endl;
+  return true;
+}
+
+// Verify recursive nested tables (sub-objects and sub-arrays) with shuffled keys
+// produce aligned output and exercise re-entrant scratch stacks.
+bool table_nested_subobject_shuffled_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  std::string json = "["
+      "{\"id\":1,\"meta\":{\"x\":1,\"y\":\"a\"},\"pts\":[1,2]},"
+      "{\"pts\":[100,200],\"meta\":{\"y\":\"long\",\"x\":22},\"id\":2},"
+      "{\"id\":3,\"meta\":{\"x\":3},\"pts\":[5]}"
+      "]";
+  simdjson::fractured_json_options opts;
+  opts.max_total_line_length = 120;
+  opts.enable_compact_multiline = false;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_EQUAL(formatted,
+      "[\n"
+      "    { \"id\": 1, \"meta\": {\"x\": 1 , \"y\": \"a\"   }, \"pts\": [1  , 2  ] },\n"
+      "    { \"id\": 2, \"meta\": {\"x\": 22, \"y\": \"long\"}, \"pts\": [100, 200] },\n"
+      "    { \"id\": 3, \"meta\": {\"x\": 3              }, \"pts\": [5       ] }\n"
+      "]");
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  std::cout << "Table nested subobject shuffled test passed." << std::endl;
+  return true;
+}
+
+// Regression test for init_object_column buffer sizing: escape_json_char writes
+// 6 bytes for any control character (even 2-byte escapes such as \n). With
+// colon_padding = false and a long key ending in \n, an exact-sized buffer
+// would overflow under AddressSanitizer.
+bool table_format_escaped_key_no_colon_padding_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  const std::string key_body(40, 'k');
+  const std::string json =
+      "[{\"" + key_body + "\\n\":1,\"\\t\":2,\"a\\u0001\":3},"
+      "{\"" + key_body + "\\n\":22,\"\\t\":44,\"a\\u0001\":55}]";
+
+  simdjson::fractured_json_options opts;
+  opts.colon_padding = false;
+  opts.max_total_line_length = 200;
+  opts.enable_compact_multiline = false;
+  opts.always_expand_depth = 0;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  ASSERT_TRUE(formatted.find("\"" + key_body + "\\n\":1 ,") != std::string::npos);
+  ASSERT_TRUE(formatted.find("\"" + key_body + "\\n\":22,") != std::string::npos);
+  // Verify a long (>256 byte) key ending in \n with colon_padding = false also
+  // stays within the exact escaped buffer margin under AddressSanitizer.
+  {
+    const std::string long_key(300, 'u');
+    const std::string long_json =
+        "[{\"" + long_key + "\\n\":1,\"z\":2},"
+        "{\"" + long_key + "\\n\":22,\"z\":3}]";
+    simdjson::fractured_json_options long_opts;
+    long_opts.colon_padding = false;
+    long_opts.max_total_line_length = 400;
+    long_opts.enable_compact_multiline = false;
+    long_opts.always_expand_depth = 0;
+    auto long_formatted = simdjson::fractured_json_string(long_json, long_opts);
+    ASSERT_TRUE(reparses_valid(long_formatted, long_opts));
+    ASSERT_TRUE(long_formatted.find("\"" + long_key + "\\n\":1 ,") != std::string::npos);
+  }
+  std::cout << "Table format escaped key no colon padding test passed." << std::endl;
+  return true;
+}
+
+// Regression test: an inline row with nested_bracket_padding = true can be wider
+// than its table row by 2 characters per nested cell (when subcolumns become
+// mixed and drop nested bracket padding). Table formatting must still be chosen.
+bool table_format_nested_mixed_bracket_padding_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  std::string json = "[";
+  for (int i = 0; i < 6; i++) {
+    if (i > 0) { json += ","; }
+    if ((i & 1) == 0) {
+      json += "{\"a\":[1],\"b\":[1],\"c\":[1],\"d\":[1]}";
+    } else {
+      json += "{\"a\":[[1]],\"b\":[[1]],\"c\":[[1]],\"d\":[[1]]}";
+    }
+  }
+  json += "]";
+
+  simdjson::fractured_json_options opts;
+  opts.max_table_row_complexity = 3;
+  opts.max_total_line_length = 55;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  // Must format as a 7-line table (opening [, 6 rows, closing ]), not expanded.
+  ASSERT_EQUAL(count_newlines(formatted), size_t(7));
+  std::cout << "Table format nested mixed bracket padding test passed." << std::endl;
+  return true;
+}
+
+// Regression test: deeply nested tables with an out-of-order key placed after
+// the nested object at every level must run in linear time without exponential
+// re-formatting.
+bool table_format_deep_nested_out_of_order_keys_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  const int depth = 20;
+  // Build two rows nested 20 levels deep. Row 0 uses ("n", "a", "b") at every
+  // level; Row 1 uses ("n", "b", "a") at every level (late swap after "n").
+  std::string row0 = "{\"a\":1,\"b\":2}";
+  std::string row1 = "{\"b\":22,\"a\":11}";
+  for (int d = 0; d < depth; d++) {
+    row0 = "{\"n\":" + row0 + ",\"a\":1,\"b\":2}";
+    row1 = "{\"n\":" + row1 + ",\"b\":22,\"a\":11}";
+  }
+  const std::string json = "[" + row0 + "," + row1 + "]";
+
+  simdjson::fractured_json_options opts;
+  opts.max_table_row_complexity = 64;
+  opts.max_total_line_length = 4096;
+  opts.enable_compact_multiline = false;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  // Must lay out as a 2-row table (3 newlines: [, row0, row1, ]).
+  ASSERT_EQUAL(count_newlines(formatted), size_t(3));
+  std::cout << "Table format deep nested out-of-order keys test passed." << std::endl;
+  return true;
+}
+
+// Verify sparse nested tables (many distinct nested keys across rows) format
+// cleanly without quadratic memory reservation.
+bool table_format_sparse_nested_columns_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  std::string json = "[";
+  for (int i = 0; i < 200; i++) {
+    if (i > 0) { json += ","; }
+    json += "{\"k" + std::to_string(i) + "\":[1]}";
+  }
+  json += "]";
+
+  simdjson::fractured_json_options opts;
+  auto formatted = simdjson::fractured_json_string(json, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  std::cout << "Table format sparse nested columns test passed." << std::endl;
+  return true;
+}
+
+// Verify scalar roots (no arena path) and small/large floating-point documents
+// exercising both the inline double cache and its heap spill path.
+bool scalar_root_and_double_cache_spill_test() {
+  std::cout << "Running " << __func__ << std::endl;
+  simdjson::fractured_json_options opts;
+  ASSERT_EQUAL(simdjson::fractured_json_string("1", opts), "1");
+  ASSERT_EQUAL(simdjson::fractured_json_string("-42", opts), "-42");
+  ASSERT_EQUAL(simdjson::fractured_json_string("3.14", opts), "3.14");
+  ASSERT_EQUAL(simdjson::fractured_json_string("\"hello\\n\"", opts), "\"hello\\n\"");
+  ASSERT_EQUAL(simdjson::fractured_json_string("true", opts), "true");
+  ASSERT_EQUAL(simdjson::fractured_json_string("null", opts), "null");
+
+  // Small coordinate object (fits in inline double cache)
+  const std::string coords = "{\"x\":1.25,\"y\":-2.5}";
+  ASSERT_EQUAL(simdjson::fractured_json_string(coords, opts), "{\"x\": 1.25, \"y\": -2.5}");
+
+  // Array of 40 doubles (spills from 128-byte inline cache to heap buffer)
+  std::string many_doubles = "[";
+  for (int i = 0; i < 40; i++) {
+    if (i > 0) { many_doubles += ","; }
+    many_doubles += std::to_string(i) + ".123456789";
+  }
+  many_doubles += "]";
+  auto formatted = simdjson::fractured_json_string(many_doubles, opts);
+  ASSERT_TRUE(reparses_valid(formatted, opts));
+  std::cout << "Scalar root and double cache spill test passed." << std::endl;
+  return true;
+}
+
 int main() {
   bool success = true;
 
@@ -2695,9 +3112,19 @@ int main() {
   success = table_format_double_column_alignment_test() && success;
   success = bigint_test() && success;
   success = no_trailing_whitespace_test() && success;
+  success = simd_escaped_string_length_boundaries_test() && success;
+  success = integer_digit_count_boundaries_test() && success;
+  success = wide_table_ordered_and_shuffled_test() && success;
+  success = table_oversized_skewed_row_test() && success;
+  success = table_nested_subobject_shuffled_test() && success;
+  success = table_format_escaped_key_no_colon_padding_test() && success;
+  success = table_format_nested_mixed_bracket_padding_test() && success;
+  success = table_format_deep_nested_out_of_order_keys_test() && success;
+  success = table_format_sparse_nested_columns_test() && success;
+  success = scalar_root_and_double_cache_spill_test() && success;
 
   if (success) {
-    std::cout << "\nAll fractured_json tests passed! (" << 55 << " tests)" << std::endl;
+    std::cout << "\nAll fractured_json tests passed! (" << 65 << " tests)" << std::endl;
     return EXIT_SUCCESS;
   } else {
     std::cerr << "\nSome tests failed!" << std::endl;
