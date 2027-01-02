@@ -650,8 +650,9 @@ simdjson_really_inline void atom(W &w, const T &e) {
   if constexpr (layout) {
     // Comparing with each enumerator in turn mispredicts when the values vary.
     constexpr const auto &names = annotation_detail::cached_enum_names<T>;
+    constexpr bool has_gaps = std::ranges::any_of(names, [](const auto &name) { return name.size == 0; });
     const uint64_t index = static_cast<uint64_t>(static_cast<std::underlying_type_t<T>>(e)) - layout->first;
-    if (index < layout->size && names[index].size != 0) {
+    if (index < layout->size && (!has_gaps || names[index].size != 0)) {
       if (!w.ensure(layout->width)) {
         return;
       }
