@@ -1,6 +1,7 @@
 #include "simdjson.h"
 #include "test_builder.h"
 #include <string>
+#include <vector>
 
 using namespace simdjson;
 
@@ -223,12 +224,44 @@ namespace builder_tests {
     TEST_SUCCEED();
   }
 
+  bool test_enum_value_ranges() {
+    TEST_START();
+#if SIMDJSON_STATIC_REFLECTION
+    // Exactly 256 slots, with the largest value declared first.
+    enum class Holes : int16_t { high = 127, zero = 0, low = -128, alias = 0 };
+    std::string json;
+    ASSERT_SUCCESS(simdjson::to_json(std::vector<Holes>{
+        Holes::low, Holes(-1), Holes::alias, Holes::high, Holes(-129), Holes(128)}).get(json));
+    ASSERT_EQUAL(json, R"(["low",-1,"zero","high",-129,128])");
+
+    // One slot too many for a table. The first name still wins.
+    enum class Sparse { low = -128, high = 128, alias = 128 };
+    ASSERT_SUCCESS(simdjson::to_json(std::vector<Sparse>{
+        Sparse::low, Sparse(0), Sparse::alias}).get(json));
+    ASSERT_EQUAL(json, R"(["low",0,"high"])");
+
+    enum class Top : uint64_t { x = UINT64_MAX - 1, y = UINT64_MAX };
+    ASSERT_SUCCESS(simdjson::to_json(std::vector<Top>{Top::x, Top::y, Top(0)}).get(json));
+    ASSERT_EQUAL(json, R"(["x","y",0])");
+
+    enum class Full : uint64_t { low = 0, high = UINT64_MAX };
+    ASSERT_SUCCESS(simdjson::to_json(std::vector<Full>{Full::low, Full::high, Full(7)}).get(json));
+    ASSERT_EQUAL(json, R"(["low","high",7])");
+
+    enum class Empty : int8_t {};
+    ASSERT_SUCCESS(simdjson::to_json(std::vector<Empty>{Empty(-128), Empty(127)}).get(json));
+    ASSERT_EQUAL(json, "[-128,127]");
+#endif
+    TEST_SUCCEED();
+  }
+
   bool run() {
     return test_enum_serialization() &&
            test_enum_deserialization() &&
            test_enum_round_trip() &&
            test_enum_with_underlying_type() &&
-           test_multiple_enums();
+           test_multiple_enums() &&
+           test_enum_value_ranges();
   }
 
 } // namespace builder_tests

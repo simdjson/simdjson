@@ -229,6 +229,19 @@ void register_integers(const char *type_name) {
 }
 
 void register_benchmarks() {
+#if SIMDJSON_STATIC_REFLECTION
+  // Compare varying names with a predictable sequence of the same value.
+  enum class Status { ok, error, pending };
+  register_case<mode::to_json_reuse>("enum/random", [](size_t n) {
+    std::mt19937_64 rng(1234);
+    std::vector<Status> values(n);
+    for (auto &value : values) { value = Status(rng() % 3); }
+    return values;
+  });
+  register_case<mode::to_json_reuse>("enum/constant", [](size_t n) {
+    return std::vector<Status>(n, Status::pending);
+  });
+#endif
   register_integers<uint16_t>("uint16");
   register_integers<int32_t>("int32");
   register_integers<int64_t>("int64");
